@@ -1,0 +1,256 @@
+# Copilot Telemetry Advisor（完全ノンコンテナ Windows 構成）
+
+GitHub Copilot（VS Code Chat / Copilot CLI）の OpenTelemetry（OTel）テレメトリを、**Docker・WSL2 を一切使わず Windows 環境のみで安全に収集・浄化・蓄積**し、現行の `copilot-instructions.md` や `SKILL.md`、モデル使い分け方針に対する改善提案を AI で定期生成するための軽量プラットフォームです。
+
+---
+
+## 特徴とライセンス方針
+
+使用する OSS はすべて **寛容型ライセンス（MIT / Apache 2.0 / BSD / Public Domain）のみ** を採用しています（Docker Desktop・AGPL・SSPL 系ツール不使用）。
+
+| 層 | 技術 / コンポーネント | ライセンス |
+| :--- | :--- | :--- |
+| 1. 収集層 | VS Code GitHub Copilot Chat / Copilot CLI（OTLP/HTTP 出力） | — |
+| 2. 浄化・受信層 | OpenTelemetry Collector Contrib Windows 単一バイナリ（`otelcol-contrib.exe`） | Apache 2.0 |
+| 3. 蓄積・検索層 | SQLite（WAL モード + FTS5）＋ `Microsoft.Data.Sqlite` | Public Domain / Apache 2.0 / MIT |
+| 4. 抽出・改善提案層 | C# / .NET 10 LTS コンソールアプリ（`Microsoft.Extensions.AI` 等） | MIT |
+
+---
+
+## セキュリティ・集計上の厳守事項
+
+- **外部非公開**: OTel Collector の受信口は `127.0.0.1:4318` のみにバインド。
+- **事前マスキング**: JSONL 出力前に OTel Collector の `transform` プロセッサで `ghp_*` / `github_pat_*` / `sk-*` / `Bearer *` / `Basic *` / AWS・Google・Slack キー / 秘密鍵 / 接続文字列パスワード等を `[REDACTED]` に置換（Span Attributes / Span Events / Status Message のすべてを対象）。
+- **肥大化防止**: `gen_ai.tool.definitions` 属性を削除した上で、サイズ・世代・日数ローテーション付き JSONL へ保存。
+- **機密・収集データの非追跡**: `.env`、`data/`、`tools/`、`output/` は `.gitignore` で除外。
+- **メトリクス二重計上防止（Phase 2）**: トークン集計は `gen_ai.operation.name == "chat"` のスパンのみを対象とし、親スパン `invoke_agent` との二重計上を防止。
+- **トークン加重キャッシュヒット率（Phase 2）**: `SUM(cache_read_input_tokens) / SUM(input_tokens) * 100` で算出。
+
+---
+
+## ディレクトリ構成
+
+```text
+copilot-telemetry-advisor/
+├── otel-collector/
+│   └── config.yaml                     # OTLP HTTP 受信・マスキング・属性削除・JSONL ローテーション設定
+├── docs/
+│   ├── vscode-settings.example.json    # VS Code ユーザー設定テンプレート
+│   └── copilot-cli-otel.md             # Copilot CLI 環境変数ガイド
+├── scripts/
+│   ├── setup-otelcol.ps1               # otelcol-contrib.exe 取得・SHA256 検証・config validate・Windows サービス登録
+│   └── test-otlp.ps1                   # 擬似 OTLP トレース送信＆マスキング・属性除去の自動検証
+├── tools/                              # (.gitignore) 取得した otelcol-contrib.exe の配置先
+├── data/                               # (.gitignore) raw JSONL および SQLite DB の保存先
+├── output/                             # (.gitignore) 分析 JSON・改善レポート出力先
+└── src/                                # Phase 2〜3 で追加する .NET 10 CLI ソリューション
+```
+
+---
+
+## Phase 1: セットアップ・Windows サービス登録・疎通検証手順
+
+### 1. `otelcol-contrib.exe` の導入と Windows サービス登録（推奨：管理者 PowerShell）
+
+**管理者として起動した PowerShell** でリポジトリ直下に移動し、以下を実行します。
+
+```powershell
+.\scripts\setup-otelcol.ps1 -RegisterService
+```
+
+> **OneDrive 配下にリポジトリを置いている場合の推奨オプション**  
+> OneDrive 同期フォルダ配下で常駐サービスが JSONL の書き込み・ローテーションを行うと、同期ロックが発生することがあります。安定運用する場合は `-DataDir` に OneDrive 外のローカルパスを指定することを推奨します（例：`C:\ProgramData\copilot-telemetry-advisor\raw`）。
+>
+> ```powershell
+> .\scripts\setup-otelcol.ps1 -RegisterService -DataDir "C:\ProgramData\copilot-telemetry-advisor\raw"
+> ```
+
+このスクリプトは以下を一括で実行します：
+1. GitHub 公式リリースから `otelcol-contrib`（Windows amd64）を取得し、SHA-256 チェックサムを検証して `tools\otelcol\otelcol-contrib.exe` に展開
+2. `otel-collector\config.yaml` を `otelcol-contrib.exe validate` で構文・コンポーネント検証
+3. Windows ネイティブサービス `CopilotOtelCollector` を登録（障害時自動再起動設定＋サービス専用環境変数 `COPILOT_OTEL_OUTPUT_PATH` を注入）し、起動・ポート待受（`127.0.0.1:4318`）を確認
+
+#### フォアグラウンド実行だけで試す場合（管理者権限不要）
+
+```powershell
+# 1. バイナリ取得＆設定検証のみ
+.\scripts\setup-otelcol.ps1
+
+# 2. フォアグラウンド起動
+$env:COPILOT_OTEL_OUTPUT_PATH = "$PWD\data\raw\traces.jsonl"
+.\tools\otelcol\otelcol-contrib.exe --config=".\otel-collector\config.yaml"
+```
+
+### 2. マスキング・疎通自動検証
+
+Collector（Windows サービスまたはフォアグラウンド）が起動している状態で実行します：
+
+```powershell
+.\scripts\test-otlp.ps1
+```
+
+ダミーの `ghp_` / `github_pat_` / `sk-proj-` / `Bearer` / AWS キー / パスワードおよび `gen_ai.tool.definitions` を含む擬似トレース（`invoke_agent` → `chat` / `execute_tool` 構成）を `http://127.0.0.1:4318/v1/traces` へ送信し、出力 JSONL 内で以下がすべて成立することを自動検証します：
+- 送信トレースが JSONL へ書き出されること
+- 生のダミー機密文字列が一切残存しないこと
+- Span Attributes / Span Events / Status Message の機密値が `[REDACTED]` へ置換されていること
+- `gen_ai.tool.definitions` 属性が除去されていること
+- 通常単語（例：`task-implementation-guide-v2`）が誤爆マスクされないこと
+- トークン集計用属性（`gen_ai.operation.name`, `gen_ai.usage.input_tokens`, `gen_ai.usage.cache_read.input_tokens`）が欠損なく保持されていること
+
+### 3. VS Code / Copilot CLI の設定
+
+1. VS Code でユーザー設定（`settings.json`）を開き、`docs/vscode-settings.example.json` の内容を追加します。
+2. VS Code をリロード（または再起動）し、Copilot Chat でテスト会話を行うと `traces.jsonl` にトレースが蓄積されます。
+3. Copilot CLI を併用する場合は `docs/copilot-cli-otel.md` を参照してください。
+
+### サービス管理コマンド（管理者 PowerShell）
+
+```powershell
+# 状態確認
+Get-Service -Name CopilotOtelCollector
+
+# 設定変更後の再検証＆再起動
+.\scripts\setup-otelcol.ps1
+Restart-Service -Name CopilotOtelCollector
+
+# サービス停止・登録解除
+.\scripts\setup-otelcol.ps1 -UnregisterService
+```
+
+---
+
+## Phase 2: JSONL 取り込み・SQLite 蓄積・非効率セッション抽出 CLI（.NET 10 LTS）
+
+### 前提条件
+- `.NET 10 LTS SDK`（`dotnet --list-sdks` で `10.0.x` が表示されること）
+
+### サブコマンド一覧
+
+リポジトリ直下から `dotnet run --project src/CopilotTelemetryAdvisor.Cli -- <command>` で実行できます。設定の既定値は [appsettings.json](src/CopilotTelemetryAdvisor.Cli/appsettings.json) にあり、`appsettings.Local.json` / `.env` / 環境変数（`CTA_RAW_DIR`, `CTA_DB_PATH`, `CTA_OUTPUT_DIR`, `CTA_RETENTION_DAYS`）/ CLI オプションで上書き可能です。
+
+#### 1. `ingest`（JSONL の冪等差分取り込み）
+OTel Collector が出力した JSONL ファイル群（ローテーション済みファイル含む）を SQLite（WAL モード＋FTS5）へ取り込みます。`trace_id` + `span_id` の一意制約およびファイル先頭ハッシュ＋バイトオフセット管理により、何度実行しても重複しません。
+
+```powershell
+# 既定パス（./data/raw -> ./data/telemetry.db）から取り込み
+dotnet run --project src/CopilotTelemetryAdvisor.Cli -- ingest
+
+# OneDrive 外の DataDir を指定して取り込み（保持期限超過データの自動パージ付き）
+dotnet run --project src/CopilotTelemetryAdvisor.Cli -- ingest `
+  --raw-dir "C:\ProgramData\copilot-telemetry-advisor\raw" `
+  --db ".\data\telemetry.db" `
+  --purge-expired --retention-days 90
+```
+
+#### 2. `analyze`（メトリクス集計・非効率セッション上位抽出）
+指定期間の `gen_ai.operation.name == "chat"` スパンのみを対象にモデル別トークン数・トークン加重キャッシュヒット率を集計し、4 ルール（迷走ターン超過／ツール失敗連鎖・連続リトライ／コンテキスト肥大・低キャッシュ率／高単価モデル過剰選択）で上位 5〜10%（既定 10%）のセッションを抽出します。
+
+```powershell
+# 直近 7 日間を分析し output/ に JSON + Markdown サマリーを出力
+dotnet run --project src/CopilotTelemetryAdvisor.Cli -- analyze --days 7
+
+# 期間・上位抽出率を明示指定
+dotnet run --project src/CopilotTelemetryAdvisor.Cli -- analyze `
+  --from 2026-11-26 --to 2026-12-03 --top-percent 10 --out-dir .\output
+```
+
+出力ファイル：
+- `output/analysis-<from>_to_<to>.json`（Phase 3 AI 改善提案への入力となる構造化 JSON）
+- `output/summary-<from>_to_<to>.md`（全体 KPI・モデル別集計・失敗ツール上位・抽出セッション一覧）
+
+#### 3. `purge`（保持期間超過レコードの削除・最適化）
+保持日数（既定 90 日）より古いセッション・スパン・ツール呼び出しを削除し、FTS5 インデックスも整合的に更新します。
+
+```powershell
+# まず影響件数のみ確認（ドライラン）
+dotnet run --project src/CopilotTelemetryAdvisor.Cli -- purge --retention-days 90 --dry-run
+
+# 実削除＋WAL チェックポイント＆VACUUM でファイルサイズ回収
+dotnet run --project src/CopilotTelemetryAdvisor.Cli -- purge --retention-days 90 --vacuum
+```
+
+#### 4. `search`（チャット本文の全文検索：FTS5 trigram）
+SQLite FTS5（`trigram` トークナイザー／2文字以下は `LIKE` 自動フォールバック）でマスク済みチャット本文・エラーメッセージを高速検索できます。
+
+```powershell
+dotnet run --project src/CopilotTelemetryAdvisor.Cli -- search --query "テスト失敗" --limit 20
+```
+
+### テスト実行
+
+```powershell
+dotnet test src/CopilotTelemetryAdvisor.sln
+```
+
+---
+
+## Phase 3: AI 改善提案ジェネレーター (`advise` サブコマンド)
+
+Phase 2 で抽出した構造化 JSON（`output/analysis-*.json`）と、対象リポジトリ配下の `.github/copilot-instructions.md`・`.github/instructions/**/*.instructions.md`・`.github/prompts/**/*.prompt.md`・`**/SKILL.md` を突き合わせ、コンテキストを文字数予算内に自動最適化した上で週次改善レポート（Markdown）を生成します。
+
+LLM 呼び出し口は `Microsoft.Extensions.AI` の `IChatClient`（MIT ライセンス）で抽象化しており、設定で切り替えられます。
+
+### 1. 接続先設定（`.env` または `appsettings.Local.json`）
+
+`.env.example` を `.env` にコピーし、利用するプロバイダーを設定してください（`.env` は `.gitignore` 対象です）。
+
+- **OpenAI 互換 API（OpenAI / LiteLLM / Ollama 等）**:
+  ```env
+  CTA_LLM_PROVIDER=OpenAICompatible
+  CTA_OPENAI_ENDPOINT=https://api.openai.com/v1
+  CTA_OPENAI_API_KEY=sk-...
+  CTA_OPENAI_MODEL=gpt-4.1-mini
+  ```
+  ※ `http://localhost:11434/v1`（Ollama 等）のようなループバック接続の場合は `CTA_OPENAI_API_KEY` を空のままでも動作します。
+
+- **Azure OpenAI Service**:
+  ```env
+  CTA_LLM_PROVIDER=AzureOpenAI
+  CTA_AZURE_OPENAI_ENDPOINT=https://your-resource.openai.azure.com/
+  CTA_AZURE_OPENAI_API_KEY=...
+  CTA_AZURE_OPENAI_DEPLOYMENT=gpt-4.1-mini
+  ```
+
+- **ローカル CLI 実行（Copilot CLI 等、`appsettings.Local.json` で指定）**:
+  `Advice.Provider = "CopilotCli"` とし、`Advice.CopilotCli.Executable` / `Arguments` を設定します。
+
+### 2. 事前プロンプト確認（API キー不要のドライラン）
+
+LLM へ送信する前に、コンテキスト圧縮後のプロンプト内容・参照されたファイル・推定トークン数を確認できます。
+
+```powershell
+dotnet run --project src/CopilotTelemetryAdvisor.Cli -- advise `
+  --repo "C:\path\to\target-repo" `
+  --dry-run-prompt
+```
+
+### 3. AI 改善提案レポートの生成
+
+```powershell
+# output/ 配下の最新 analysis-*.json を自動選択し、対象リポジトリと突き合わせて提案を生成
+dotnet run --project src/CopilotTelemetryAdvisor.Cli -- advise `
+  --repo "C:\path\to\target-repo"
+
+# 入力 JSON・プロバイダー・モデルを明示指定する場合
+dotnet run --project src/CopilotTelemetryAdvisor.Cli -- advise `
+  --input .\output\analysis-20261126_to_20261203.json `
+  --repo "C:\path\to\target-repo" `
+  --provider AzureOpenAI `
+  --model gpt-4.1-mini `
+  --out .\output\weekly-advice.md
+```
+
+生成されるレポートには以下が含まれます：
+1. エグゼクティブサマリー（根拠メトリクス・セッション ID 付きボトルネック Top 3）
+2. `copilot-instructions.md` / `SKILL.md` への具体的な追記・削除・分割差分案（未整備リポジトリの場合は初回作成テンプレート）
+3. 頻出パターン・ツール失敗連鎖からの新規 `SKILL.md` / `.prompt.md` 候補
+4. モデル使い分け・加重キャッシュヒット率改善ガイドライン見直し案
+5. 優先アクションチェックリスト（P0 / P1）
+
+---
+
+## ロードマップ
+
+- **Phase 1（完了）**: OTel Collector 単一バイナリ導入・Windows サービス化・機密マスキング＆属性除去の疎通検証
+- **Phase 2（完了）**: `.NET 10 LTS` CLI（`ingest` / `analyze` / `purge` / `search`）と SQLite（WAL + FTS5）による蓄積・非効率セッション抽出
+- **Phase 3（完了）**: `advise` サブコマンドによる AI 改善提案レポート生成（`Microsoft.Extensions.AI` `IChatClient` 経由で OpenAI 互換 API / Azure OpenAI / ローカル CLI に対応）

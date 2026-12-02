@@ -1,0 +1,30 @@
+# Collected telemetry & local SQLite database (MUST NOT be committed)
+data/
+
+# Downloaded third-party binaries (e.g. otelcol-contrib.exe)
+tools/
+
+# Generated analysis JSON & Markdown reports
+output/
+
+# Secrets & local-only configuration
+.env
+.env.local
+.env.*.local
+appsettings.Local.json
+appsettings.*.Local.json
+
+# .NET build artifacts
+bin/
+obj/
+.vs/
+*.user
+*.suo
+*.nupkg
+TestResults/
+
+# Logs & OS clutter
+*.log
+Thumbs.db
+Desktop.ini
+.DS_Store

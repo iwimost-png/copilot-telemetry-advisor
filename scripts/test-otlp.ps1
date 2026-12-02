@@ -1,0 +1,367 @@
+<#
+.SYNOPSIS
+    Sends a synthetic GitHub Copilot OTLP/HTTP trace containing dummy secrets and
+    gen_ai.tool.definitions to 127.0.0.1:4318 and verifies that otelcol-contrib
+    masks all secrets to [REDACTED] and strips gen_ai.tool.definitions in the output JSONL.
+
+.DESCRIPTION
+    Compatible with Windows PowerShell 5.1 and PowerShell 7+.
+    Automatically resolves the JSONL output path from:
+      1. -OutputPath parameter (if explicitly provided)
+      2. $env:COPILOT_OTEL_OUTPUT_PATH
+      3. Windows Service 'CopilotOtelCollector' registry Environment setting (if installed)
+      4. Default <repo>\data\raw\traces.jsonl
+
+.EXAMPLE
+    .\scripts\test-otlp.ps1
+
+.EXAMPLE
+    .\scripts\test-otlp.ps1 -OutputPath "C:\ProgramData\copilot-telemetry-advisor\raw\traces.jsonl"
+#>
+[CmdletBinding()]
+param(
+    [string]$Endpoint = "http://127.0.0.1:4318/v1/traces",
+    [string]$OutputPath = "",
+    [string]$ServiceName = "CopilotOtelCollector",
+    [int]$WaitSeconds = 8
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = "Stop"
+
+$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+
+function Resolve-OutputFilePath {
+    param([string]$ExplicitPath, [string]$SvcName)
+
+    if (-not [string]::IsNullOrWhiteSpace($ExplicitPath)) {
+        return $ExplicitPath
+    }
+    if (-not [string]::IsNullOrWhiteSpace($env:COPILOT_OTEL_OUTPUT_PATH)) {
+        return $env:COPILOT_OTEL_OUTPUT_PATH
+    }
+
+    $regPath = "HKLM:\SYSTEM\CurrentControlSet\Services\$SvcName"
+    if (Test-Path -LiteralPath $regPath) {
+        try {
+            $envValues = (Get-ItemProperty -Path $regPath -Name "Environment" -ErrorAction SilentlyContinue).Environment
+            if ($null -ne $envValues) {
+                foreach ($entry in $envValues) {
+                    if ($entry -like "COPILOT_OTEL_OUTPUT_PATH=*") {
+                        return $entry.Substring("COPILOT_OTEL_OUTPUT_PATH=".Length)
+                    }
+                }
+            }
+        } catch {
+            # Fall back to default path
+        }
+    }
+
+    return (Join-Path $RepoRoot "data\raw\traces.jsonl")
+}
+
+function New-RandomHex {
+    param([int]$ByteCount)
+    $bytes = New-Object byte[] $ByteCount
+    $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    try {
+        $rng.GetBytes($bytes)
+    } finally {
+        $rng.Dispose()
+    }
+    return ([System.BitConverter]::ToString($bytes).Replace("-", "").ToLowerInvariant())
+}
+
+function Read-LinesShared {
+    param([string]$Path)
+
+    $lines = New-Object System.Collections.Generic.List[string]
+    if (-not (Test-Path -LiteralPath $Path)) {
+        return $lines
+    }
+
+    $fs = [System.IO.FileStream]::new(
+        $Path,
+        [System.IO.FileMode]::Open,
+        [System.IO.FileAccess]::Read,
+        [System.IO.FileShare]::ReadWrite
+    )
+    try {
+        $reader = [System.IO.StreamReader]::new($fs, [System.Text.Encoding]::UTF8)
+        try {
+            while ($null -ne ($line = $reader.ReadLine())) {
+                if (-not [string]::IsNullOrWhiteSpace($line)) {
+                    $lines.Add($line)
+                }
+            }
+        } finally {
+            $reader.Dispose()
+        }
+    } finally {
+        $fs.Dispose()
+    }
+
+    return $lines
+}
+
+$ResolvedOutputPath = Resolve-OutputFilePath -ExplicitPath $OutputPath -SvcName $ServiceName
+Write-Host "[Config] OTLP Endpoint : $Endpoint"
+Write-Host "[Config] JSONL Output  : $ResolvedOutputPath"
+
+# Build unique trace & span identifiers
+$traceId = New-RandomHex -ByteCount 16
+$agentSpanId = New-RandomHex -ByteCount 8
+$chatSpanId = New-RandomHex -ByteCount 8
+$toolSpanId = New-RandomHex -ByteCount 8
+$sessionId = "test-session-" + $traceId.Substring(0, 12)
+
+$unixEpoch = [DateTimeOffset]::new(1970, 1, 1, 0, 0, 0, [TimeSpan]::Zero)
+$nowNs = ([DateTimeOffset]::UtcNow - $unixEpoch).Ticks * 100
+$agentStartNs = ($nowNs - 3000000000).ToString()
+$chatStartNs  = ($nowNs - 2500000000).ToString()
+$chatEndNs    = ($nowNs - 1200000000).ToString()
+$toolStartNs  = ($nowNs - 1100000000).ToString()
+$toolEndNs    = ($nowNs - 400000000).ToString()
+$agentEndNs   = $nowNs.ToString()
+
+# Dummy secrets (strictly synthetic, non-functional values)
+$dummyGhp        = "ghp_DummyTestToken1234567890abcdef1234"
+$dummyFinePat    = "github_pat_11DUMMY000000000000000_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+$dummyOpenAiKey  = "sk-proj-DummyOpenAiKey1234567890abcdef1234"
+$dummyBearerJwt  = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.dummyPayloadForTest.dummySignature123"
+$dummyAwsKey     = "AKIAIOSFODNN7DUMMY99"
+$dummyPassword   = "SuperSecretDummyPass123!"
+$dummyEventGhp   = "ghp_EventLevelDummyToken9876543210fedcba"
+$dummyStatusKey  = "sk-ant-api03-DummyStatusErrorKey1234567890abcd"
+$benignControl   = "task-implementation-guide-v2"
+$japaneseSample  = ([char]0x65E5).ToString() + ([char]0x672C).ToString() + ([char]0x8A9E).ToString() + ([char]0x30C6).ToString() + ([char]0x30B9).ToString() + ([char]0x30C8).ToString()
+
+$chatPromptPayload = ConvertTo-Json -InputObject @(
+    @{
+        role = "user"
+        content = "Check auth ($japaneseSample) for $benignControl with $dummyGhp, $dummyFinePat, $dummyOpenAiKey, Authorization: Bearer $dummyBearerJwt, AWS=$dummyAwsKey, Password=$dummyPassword"
+    }
+) -Compress
+
+$toolDefsPayload = ConvertTo-Json -InputObject @(
+    @{
+        type = "function"
+        name = "run_in_terminal"
+        description = "Large tool schema that MUST be stripped by OTel Collector"
+        parameters = @{ type = "object"; properties = @{ command = @{ type = "string" } } }
+    }
+) -Compress -Depth 5
+
+$otlpPayload = @{
+    resourceSpans = @(
+        @{
+            resource = @{
+                attributes = @(
+                    @{ key = "service.name"; value = @{ stringValue = "github.copilot.chat" } }
+                    @{ key = "service.version"; value = @{ stringValue = "0.0.0-test" } }
+                )
+            }
+            scopeSpans = @(
+                @{
+                    scope = @{ name = "copilot-telemetry-advisor-test" }
+                    spans = @(
+                        # 1. Parent span: invoke_agent (intentionally carries rolled-up token attrs to model real Copilot spans)
+                        @{
+                            traceId = $traceId
+                            spanId = $agentSpanId
+                            name = "invoke_agent"
+                            kind = 1
+                            startTimeUnixNano = $agentStartNs
+                            endTimeUnixNano = $agentEndNs
+                            attributes = @(
+                                @{ key = "gen_ai.operation.name"; value = @{ stringValue = "invoke_agent" } }
+                                @{ key = "gen_ai.conversation.id"; value = @{ stringValue = $sessionId } }
+                                @{ key = "gen_ai.usage.input_tokens"; value = @{ intValue = "12000" } }
+                                @{ key = "gen_ai.usage.output_tokens"; value = @{ intValue = "350" } }
+                                @{ key = "gen_ai.tool.definitions"; value = @{ stringValue = $toolDefsPayload } }
+                            )
+                            status = @{ code = 1 }
+                        }
+                        # 2. Child span: chat (metrics source of truth)
+                        @{
+                            traceId = $traceId
+                            spanId = $chatSpanId
+                            parentSpanId = $agentSpanId
+                            name = "chat claude-sonnet-4"
+                            kind = 3
+                            startTimeUnixNano = $chatStartNs
+                            endTimeUnixNano = $chatEndNs
+                            attributes = @(
+                                @{ key = "gen_ai.operation.name"; value = @{ stringValue = "chat" } }
+                                @{ key = "gen_ai.conversation.id"; value = @{ stringValue = $sessionId } }
+                                @{ key = "gen_ai.provider.name"; value = @{ stringValue = "github_copilot" } }
+                                @{ key = "gen_ai.request.model"; value = @{ stringValue = "claude-sonnet-4" } }
+                                @{ key = "gen_ai.response.model"; value = @{ stringValue = "claude-sonnet-4" } }
+                                @{ key = "gen_ai.usage.input_tokens"; value = @{ intValue = "12000" } }
+                                @{ key = "gen_ai.usage.output_tokens"; value = @{ intValue = "350" } }
+                                @{ key = "gen_ai.usage.cache_read.input_tokens"; value = @{ intValue = "9600" } }
+                                @{ key = "gen_ai.tool.definitions"; value = @{ stringValue = $toolDefsPayload } }
+                                @{ key = "gen_ai.input.messages"; value = @{ stringValue = $chatPromptPayload } }
+                                @{ key = "gen_ai.output.messages"; value = @{ stringValue = '[{"role":"assistant","content":"Done"}]' } }
+                            )
+                            events = @(
+                                @{
+                                    timeUnixNano = $chatStartNs
+                                    name = "gen_ai.content.prompt"
+                                    attributes = @(
+                                        @{ key = "gen_ai.prompt"; value = @{ stringValue = "Event payload containing $dummyEventGhp" } }
+                                        @{ key = "gen_ai.tool.definitions"; value = @{ stringValue = $toolDefsPayload } }
+                                    )
+                                }
+                            )
+                            status = @{ code = 1 }
+                        }
+                        # 3. Child span: execute_tool with secret in arguments and error status.message
+                        @{
+                            traceId = $traceId
+                            spanId = $toolSpanId
+                            parentSpanId = $agentSpanId
+                            name = "execute_tool run_in_terminal"
+                            kind = 1
+                            startTimeUnixNano = $toolStartNs
+                            endTimeUnixNano = $toolEndNs
+                            attributes = @(
+                                @{ key = "gen_ai.operation.name"; value = @{ stringValue = "execute_tool" } }
+                                @{ key = "gen_ai.conversation.id"; value = @{ stringValue = $sessionId } }
+                                @{ key = "gen_ai.tool.name"; value = @{ stringValue = "run_in_terminal" } }
+                                @{ key = "gen_ai.tool.call.id"; value = @{ stringValue = "call_test_001" } }
+                                @{ key = "gen_ai.tool.call.arguments"; value = @{ stringValue = "{`"command`":`"curl -H 'Authorization: Bearer $dummyBearerJwt' https://example.local`"}" } }
+                            )
+                            status = @{
+                                code = 2
+                                message = "Command failed while using key $dummyStatusKey"
+                            }
+                        }
+                    )
+                }
+            )
+        }
+    )
+}
+
+$jsonBody = $otlpPayload | ConvertTo-Json -Depth 15 -Compress
+$utf8Bytes = [System.Text.Encoding]::UTF8.GetBytes($jsonBody)
+
+Write-Host "[Send] Sending synthetic OTLP trace (traceId=$traceId) to $Endpoint ..."
+try {
+    $null = Invoke-RestMethod `
+        -Uri $Endpoint `
+        -Method Post `
+        -Body $utf8Bytes `
+        -ContentType "application/json; charset=utf-8" `
+        -TimeoutSec 10
+    Write-Host "[Send] HTTP POST succeeded." -ForegroundColor Green
+} catch {
+    Write-Host "[FAIL] Failed to send OTLP trace to $Endpoint." -ForegroundColor Red
+    Write-Host "       Ensure otelcol-contrib is running (Windows Service 'CopilotOtelCollector' or foreground)." -ForegroundColor Yellow
+    Write-Host "       Error: $_" -ForegroundColor Red
+    exit 1
+}
+
+# Wait for batch + file exporter flush
+Write-Host "[Wait] Waiting up to ${WaitSeconds}s for traceId to appear in $ResolvedOutputPath ..."
+$matchedLines = New-Object System.Collections.Generic.List[string]
+$deadline = (Get-Date).AddSeconds($WaitSeconds)
+
+while ((Get-Date) -lt $deadline) {
+    $allLines = Read-LinesShared -Path $ResolvedOutputPath
+    foreach ($line in $allLines) {
+        if ($line.IndexOf($traceId, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+            $matchedLines.Add($line)
+        }
+    }
+    if ($matchedLines.Count -gt 0) {
+        break
+    }
+    Start-Sleep -Milliseconds 500
+}
+
+$failures = New-Object System.Collections.Generic.List[string]
+
+function Assert-Condition {
+    param([bool]$Condition, [string]$Label)
+    if ($Condition) {
+        Write-Host "  [PASS] $Label" -ForegroundColor Green
+    } else {
+        Write-Host "  [FAIL] $Label" -ForegroundColor Red
+        $failures.Add($Label)
+    }
+}
+
+Write-Host ""
+Write-Host "=== Verification Results ==="
+
+Assert-Condition ($matchedLines.Count -gt 0) "Trace ($traceId) written to JSONL ($ResolvedOutputPath)"
+
+if ($matchedLines.Count -gt 0) {
+    $combined = ($matchedLines -join "`n")
+
+    # 1. No raw secrets anywhere in JSONL
+    $forbiddenSecrets = @(
+        @{ Name = "GitHub classic PAT (ghp_)"; Value = $dummyGhp }
+        @{ Name = "GitHub fine-grained PAT (github_pat_)"; Value = $dummyFinePat }
+        @{ Name = "OpenAI API key (sk-proj-)"; Value = $dummyOpenAiKey }
+        @{ Name = "Bearer JWT token"; Value = $dummyBearerJwt }
+        @{ Name = "AWS Access Key ID (AKIA...)"; Value = $dummyAwsKey }
+        @{ Name = "Connection string password"; Value = $dummyPassword }
+        @{ Name = "SpanEvent secret (ghp_)"; Value = $dummyEventGhp }
+        @{ Name = "Span status.message secret (sk-ant-)"; Value = $dummyStatusKey }
+    )
+
+    foreach ($secret in $forbiddenSecrets) {
+        $notFound = ($combined.IndexOf($secret.Value, [System.StringComparison]::Ordinal) -lt 0)
+        Assert-Condition $notFound "Raw secret absent: $($secret.Name)"
+    }
+
+    # 2. [REDACTED] present in attributes, events, and status message
+    $parsed = $matchedLines[$matchedLines.Count - 1] | ConvertFrom-Json
+    $spans = @()
+    foreach ($rs in $parsed.resourceSpans) {
+        foreach ($ss in $rs.scopeSpans) {
+            foreach ($sp in $ss.spans) {
+                $spans += $sp
+            }
+        }
+    }
+
+    Assert-Condition ($spans.Count -eq 3) "All 3 spans (invoke_agent, chat, execute_tool) captured"
+
+    $chatSpan = $spans | Where-Object { $_.spanId -eq $chatSpanId } | Select-Object -First 1
+    $toolSpan = $spans | Where-Object { $_.spanId -eq $toolSpanId } | Select-Object -First 1
+
+    $chatInputAttr = ($chatSpan.attributes | Where-Object { $_.key -eq "gen_ai.input.messages" } | Select-Object -First 1).value.stringValue
+    $eventPromptAttr = ($chatSpan.events[0].attributes | Where-Object { $_.key -eq "gen_ai.prompt" } | Select-Object -First 1).value.stringValue
+    $toolStatusMsg = $toolSpan.status.message
+
+    Assert-Condition ($null -ne $chatInputAttr -and $chatInputAttr.Contains("[REDACTED]")) "Span attribute contains [REDACTED]"
+    Assert-Condition ($null -ne $eventPromptAttr -and $eventPromptAttr.Contains("[REDACTED]")) "SpanEvent attribute contains [REDACTED]"
+    Assert-Condition ($null -ne $toolStatusMsg -and $toolStatusMsg.Contains("[REDACTED]")) "Span status.message contains [REDACTED]"
+
+    # 3. gen_ai.tool.definitions completely removed
+    Assert-Condition ($combined.IndexOf("gen_ai.tool.definitions", [System.StringComparison]::Ordinal) -lt 0) "Attribute 'gen_ai.tool.definitions' stripped from all spans and events"
+
+    # 4. No false-positive masking on benign control string and Japanese UTF-8 preserved
+    Assert-Condition ($null -ne $chatInputAttr -and $chatInputAttr.Contains($benignControl)) "Benign string '$benignControl' preserved (no sk- false positive)"
+    Assert-Condition ($null -ne $chatInputAttr -and $chatInputAttr.Contains($japaneseSample)) "Japanese UTF-8 content preserved cleanly"
+
+    # 5. Token usage metrics preserved for Phase 2 aggregation
+    $inputTok = ($chatSpan.attributes | Where-Object { $_.key -eq "gen_ai.usage.input_tokens" } | Select-Object -First 1).value.intValue
+    $cacheReadTok = ($chatSpan.attributes | Where-Object { $_.key -eq "gen_ai.usage.cache_read.input_tokens" } | Select-Object -First 1).value.intValue
+    $opName = ($chatSpan.attributes | Where-Object { $_.key -eq "gen_ai.operation.name" } | Select-Object -First 1).value.stringValue
+
+    Assert-Condition ($opName -eq "chat" -and "$inputTok" -eq "12000" -and "$cacheReadTok" -eq "9600") "Chat span metrics preserved (operation=chat, input=12000, cache_read=9600)"
+}
+
+Write-Host ""
+if ($failures.Count -eq 0) {
+    Write-Host "[SUCCESS] All Phase 1 OTLP ingestion and masking checks passed!" -ForegroundColor Green
+    exit 0
+} else {
+    Write-Host "[FAILURE] $($failures.Count) check(s) failed." -ForegroundColor Red
+    exit 1
+}

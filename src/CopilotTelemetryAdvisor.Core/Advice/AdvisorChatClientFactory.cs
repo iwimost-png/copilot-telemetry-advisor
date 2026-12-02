@@ -49,8 +49,9 @@ public static class AdvisorChatClientFactory
     {
         if (string.IsNullOrWhiteSpace(cfg.Endpoint))
             throw new InvalidOperationException("OpenAICompatible.Endpoint (or CTA_OPENAI_ENDPOINT) is required.");
-        if (!Uri.TryCreate(cfg.Endpoint.Trim(), UriKind.Absolute, out var endpointUri))
-            throw new InvalidOperationException($"Invalid OpenAICompatible.Endpoint URL: '{cfg.Endpoint}'.");
+        if (!Uri.TryCreate(cfg.Endpoint.Trim(), UriKind.Absolute, out var endpointUri) ||
+            (endpointUri.Scheme != Uri.UriSchemeHttp && endpointUri.Scheme != Uri.UriSchemeHttps))
+            throw new InvalidOperationException($"Invalid OpenAICompatible.Endpoint URL (must use http or https): '{cfg.Endpoint}'.");
         if (string.IsNullOrWhiteSpace(cfg.Model))
             throw new InvalidOperationException("OpenAICompatible.Model (or CTA_OPENAI_MODEL) is required.");
 
@@ -80,8 +81,9 @@ public static class AdvisorChatClientFactory
     {
         if (string.IsNullOrWhiteSpace(cfg.Endpoint))
             throw new InvalidOperationException("AzureOpenAI.Endpoint (or CTA_AZURE_OPENAI_ENDPOINT) is required.");
-        if (!Uri.TryCreate(cfg.Endpoint.Trim(), UriKind.Absolute, out var endpointUri))
-            throw new InvalidOperationException($"Invalid AzureOpenAI.Endpoint URL: '{cfg.Endpoint}'.");
+        if (!Uri.TryCreate(cfg.Endpoint.Trim(), UriKind.Absolute, out var endpointUri) ||
+            (endpointUri.Scheme != Uri.UriSchemeHttp && endpointUri.Scheme != Uri.UriSchemeHttps))
+            throw new InvalidOperationException($"Invalid AzureOpenAI.Endpoint URL (must use http or https): '{cfg.Endpoint}'.");
         if (string.IsNullOrWhiteSpace(cfg.ApiKey))
             throw new InvalidOperationException("AzureOpenAI.ApiKey (or CTA_AZURE_OPENAI_API_KEY) is required.");
         if (string.IsNullOrWhiteSpace(cfg.Deployment))

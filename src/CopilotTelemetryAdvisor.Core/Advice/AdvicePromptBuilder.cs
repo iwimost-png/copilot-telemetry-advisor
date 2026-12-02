@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using CopilotTelemetryAdvisor.Core.Models;
 using CopilotTelemetryAdvisor.Core.Options;
+using CopilotTelemetryAdvisor.Core.Security;
 
 namespace CopilotTelemetryAdvisor.Core.Advice;
 
@@ -25,18 +26,25 @@ public sealed class AdvicePromptBuilder
 
     public BuiltAdvicePrompt Build(AnalysisReport report, IReadOnlyList<CopilotAssetFile> assets)
     {
+        var inv = CultureInfo.InvariantCulture;
         var systemPrompt = BuildSystemPrompt(assets.Count > 0);
         var sb = new StringBuilder();
         bool truncated = false;
+
+        int maxTotalUserChars = Math.Max(2000, _options.MaxPromptChars - systemPrompt.Length);
 
         // 1. Compact Telemetry KPI & Model Summary
         var o = report.Overall;
         sb.AppendLine("# 1. テレメトリ分析サマリー");
         sb.AppendLine($"- 期間 (UTC): {report.FromUtc} .. {report.ToUtc}");
-        sb.AppendLine($"- セッション数: {o.TotalSessions} / chat ターン数: {o.TotalChatTurns} / ツール呼出: {o.TotalToolCalls} (エラー: {o.TotalToolErrors})");
-        sb.AppendLine($"- 総トークン (chat のみ): input={o.TotalInputTokens:N0}, output={o.TotalOutputTokens:N0}, cache_read={o.TotalCacheReadInputTokens:N0}");
-        sb.AppendLine($"- 加重キャッシュヒット率: {o.WeightedCacheHitRatePct.ToString("F2", CultureInfo.InvariantCulture)}%");
-        sb.AppendLine($"- 抽出対象: 全 {report.Selection.AnalyzedSessions} セッション中 ルール該当 {report.Selection.FlaggedSessions} 件 → 上位 {report.Selection.SelectedSessions} 件 (上位 {report.Selection.ConfiguredTopPercent:F1}%)");
+        sb.AppendLine(string.Create(inv, $"- セッション数: {o.TotalSessions} / chat ターン数: {o.TotalChatTurns} / ツール呼出: {o.TotalToolCalls} (エラー: {o.TotalToolErrors})"));
+        sb.AppendLine(string.Create(inv, $"- 総トークン (chat のみ): input={o.TotalInputTokens:N0}, output={o.TotalOutputTokens:N0}, cache_read={o.TotalCacheReadInputTokens:N0}"));
+        sb.AppendLine(string.Create(inv, $"- 加重キャッシュヒット率: {o.WeightedCacheHitRatePct:F2}%"));
+        if (o.AvgChatLatencyMs > 0)
+        {
+            sb.AppendLine(string.Create(inv, $"- 平均チャット応答時間: {o.AvgChatLatencyMs:F0} ms"));
+        }
+        sb.AppendLine(string.Create(inv, $"- 抽出対象: 全 {report.Selection.AnalyzedSessions} セッション中 ルール該当 {report.Selection.FlaggedSessions} 件 → 上位 {report.Selection.SelectedSessions} 件 (上位 {report.Selection.ConfiguredTopPercent:F1}%)"));
         sb.AppendLine();
 
         sb.AppendLine("## モデル別集計");
@@ -46,14 +54,46 @@ public sealed class AdvicePromptBuilder
         }
         else
         {
-            sb.AppendLine("| model | tier | turns | sessions | input_tok | output_tok | cache_read_tok | weighted_cache_% |");
-            sb.AppendLine("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |");
+            bool hasLatency = report.Models.Any(m => m.AvgLatencyMs > 0 || m.P95LatencyMs > 0);
+            if (hasLatency)
+            {
+                sb.AppendLine("| model | tier | turns | sessions | input_tok | output_tok | cache_read_tok | weighted_cache_% | avg_ms | p95_ms |");
+                sb.AppendLine("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
+            }
+            else
+            {
+                sb.AppendLine("| model | tier | turns | sessions | input_tok | output_tok | cache_read_tok | weighted_cache_% |");
+                sb.AppendLine("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |");
+            }
+
             foreach (var m in report.Models)
             {
-                sb.AppendLine($"| {m.Model} | {m.Tier} | {m.ChatTurns} | {m.SessionCount} | {m.InputTokens} | {m.OutputTokens} | {m.CacheReadInputTokens} | {m.WeightedCacheHitRatePct.ToString("F2", CultureInfo.InvariantCulture)}% |");
+                if (hasLatency)
+                {
+                    sb.AppendLine(string.Create(inv,
+                        $"| {TextSafety.EscapeMarkdownTableCell(m.Model)} | {TextSafety.EscapeMarkdownTableCell(m.Tier)} | {m.ChatTurns} | {m.SessionCount} | {m.InputTokens} | {m.OutputTokens} | {m.CacheReadInputTokens} | {m.WeightedCacheHitRatePct:F2}% | {m.AvgLatencyMs:F0} | {m.P95LatencyMs} |"));
+                }
+                else
+                {
+                    sb.AppendLine(string.Create(inv,
+                        $"| {TextSafety.EscapeMarkdownTableCell(m.Model)} | {TextSafety.EscapeMarkdownTableCell(m.Tier)} | {m.ChatTurns} | {m.SessionCount} | {m.InputTokens} | {m.OutputTokens} | {m.CacheReadInputTokens} | {m.WeightedCacheHitRatePct:F2}% |"));
+                }
             }
         }
         sb.AppendLine();
+
+        if (report.Clients is { Count: > 1 })
+        {
+            sb.AppendLine("## クライアント別利用状況");
+            sb.AppendLine("| client | sessions | turns | tool_errors | input_tok | weighted_cache_% |");
+            sb.AppendLine("| --- | ---: | ---: | ---: | ---: | ---: |");
+            foreach (var c in report.Clients)
+            {
+                sb.AppendLine(string.Create(inv,
+                    $"| {TextSafety.EscapeMarkdownTableCell(c.SourceClient)} | {c.SessionCount} | {c.ChatTurns} | {c.ToolErrors} | {c.InputTokens} | {c.WeightedCacheHitRatePct:F2}% |"));
+            }
+            sb.AppendLine();
+        }
 
         sb.AppendLine("## エラー発生ツール上位");
         if (report.TopFailedTools.Count == 0)
@@ -64,12 +104,12 @@ public sealed class AdvicePromptBuilder
         {
             foreach (var t in report.TopFailedTools.Take(10))
             {
-                sb.AppendLine($"- `{t.ToolName}`: errors={t.ErrorCount}/{t.TotalCalls} ({t.ErrorRatePct.ToString("F1", CultureInfo.InvariantCulture)}%)");
+                sb.AppendLine(string.Create(inv, $"- `{t.ToolName}`: errors={t.ErrorCount}/{t.TotalCalls} ({t.ErrorRatePct:F1}%)"));
             }
         }
         sb.AppendLine();
 
-        // 2. Existing Repository Instructions & Skills (budgeted)
+        // 2. Existing Repository Instructions & Skills (budgeted against both MaxInstructionsTotalChars and MaxPromptChars)
         sb.AppendLine("# 2. 現行の copilot-instructions.md / SKILL.md 資産");
         int includedAssets = 0;
         if (assets.Count == 0)
@@ -83,42 +123,56 @@ public sealed class AdvicePromptBuilder
             sb.AppendLine($"検出ファイル数: {assets.Count}");
             foreach (var a in assets)
             {
-                sb.AppendLine($"- `{a.RelativePath}` ({a.Kind}, {a.FullLengthChars:N0} chars)");
+                sb.AppendLine(string.Create(inv, $"- `{a.RelativePath}` ({a.Kind}, {a.FullLengthChars:N0} chars)"));
             }
             sb.AppendLine();
 
-            int assetBudget = Math.Max(1000, _options.MaxInstructionsTotalChars);
+            int remainingAfterSummary = Math.Max(0, maxTotalUserChars - sb.Length);
+            // Reserve space for Section 3 (inefficient sessions) so assets never starve session evidence
+            int promptAwareAssetCap = report.InefficientSessions.Count > 0
+                ? Math.Max(500, (int)(remainingAfterSummary * 0.55))
+                : Math.Max(500, remainingAfterSummary - 300);
+            int configuredAssetBudget = Math.Max(500, _options.MaxInstructionsTotalChars);
+            int effectiveAssetBudget = Math.Min(configuredAssetBudget, promptAwareAssetCap);
+            int maxPerFile = Math.Max(200, _options.MaxInstructionCharsPerFile);
             int usedAssetChars = 0;
 
             foreach (var asset in assets)
             {
-                int remaining = assetBudget - usedAssetChars;
+                int remaining = effectiveAssetBudget - usedAssetChars;
                 if (remaining < 200)
                 {
                     truncated = true;
                     sb.AppendLine($"_...以降 {assets.Count - includedAssets} 件の資産ファイルは文字数予算上限のため抜粋を省略しました。_");
+                    sb.AppendLine();
                     break;
                 }
 
-                int maxForFile = Math.Min(_options.MaxInstructionCharsPerFile, remaining);
-                var excerpt = BuildMarkdownBudgetExcerpt(asset.Content, maxForFile, out var fileWasTruncated);
+                var headerLine = $"## FILE: `{asset.RelativePath}` ({asset.Kind})";
+                int maxForFile = Math.Min(maxPerFile, Math.Max(120, remaining - headerLine.Length - 24));
+                var safeContent = _options.RedactPromptSecrets
+                    ? SecretRedactor.RedactNonNull(asset.Content)
+                    : asset.Content;
+                var excerpt = BuildMarkdownBudgetExcerpt(safeContent, maxForFile, out var fileWasTruncated);
                 if (fileWasTruncated) truncated = true;
 
-                sb.AppendLine($"## FILE: `{asset.RelativePath}` ({asset.Kind})");
-                sb.AppendLine("```markdown");
+                var fence = TextSafety.ComputeMarkdownFence(excerpt, minBackticks: 3);
+                int beforeLen = sb.Length;
+                sb.AppendLine(headerLine);
+                sb.Append(fence).AppendLine("markdown");
                 sb.AppendLine(excerpt);
-                sb.AppendLine("```");
+                sb.AppendLine(fence);
                 sb.AppendLine();
 
-                usedAssetChars += excerpt.Length;
+                usedAssetChars += sb.Length - beforeLen;
                 includedAssets++;
             }
         }
 
         // 3. Extracted Inefficient Sessions (fit strictly inside remaining MaxPromptChars budget)
         sb.AppendLine("# 3. 抽出された非効率セッション詳細");
-        int maxTotalUserChars = Math.Max(4000, _options.MaxPromptChars - systemPrompt.Length);
         int includedSessions = 0;
+        const int omissionNoticeReserve = 96;
 
         var candidateSessions = report.InefficientSessions.Take(Math.Max(1, _options.MaxSessionsInPrompt)).ToList();
         if (candidateSessions.Count == 0)
@@ -127,14 +181,18 @@ public sealed class AdvicePromptBuilder
         }
         else
         {
-            foreach (var s in candidateSessions)
+            for (int i = 0; i < candidateSessions.Count; i++)
             {
+                var s = candidateSessions[i];
+                bool hasMoreAfterThis = i + 1 < candidateSessions.Count;
+                int limitForBlock = hasMoreAfterThis ? maxTotalUserChars - omissionNoticeReserve : maxTotalUserChars;
+
                 var block = FormatSessionBlock(s);
-                if (sb.Length + block.Length > maxTotalUserChars)
+                if (sb.Length + block.Length > limitForBlock)
                 {
                     // Try a compact version without turn text excerpts before giving up
                     var compactBlock = FormatSessionBlock(s, includeTurnText: false);
-                    if (sb.Length + compactBlock.Length <= maxTotalUserChars)
+                    if (sb.Length + compactBlock.Length <= limitForBlock)
                     {
                         sb.Append(compactBlock);
                         includedSessions++;
@@ -152,7 +210,9 @@ public sealed class AdvicePromptBuilder
             }
         }
 
-        var userPrompt = sb.ToString();
+        var userPrompt = _options.RedactPromptSecrets
+            ? SecretRedactor.RedactNonNull(sb.ToString())
+            : sb.ToString();
         var totalChars = systemPrompt.Length + userPrompt.Length;
         // Rough conservative token estimate for mixed Japanese + English (~2.5 chars/token)
         var estTokens = (int)Math.Ceiling(totalChars / 2.5);
@@ -198,9 +258,14 @@ public sealed class AdvicePromptBuilder
 
     private static string FormatSessionBlock(InefficientSessionReport s, bool includeTurnText = true)
     {
+        var inv = CultureInfo.InvariantCulture;
         var sb = new StringBuilder();
         sb.AppendLine($"## Session `{s.SessionId}` (score={s.InefficiencyScore}, client={s.SourceClient}, model={s.PrimaryModel}[{s.PrimaryModelTier}])");
-        sb.AppendLine($"- metrics: chat_turns={s.ChatTurns}, tools={s.ToolCallCount} (errors={s.ToolErrorCount}, max_same_tool={s.MaxConsecutiveSameToolCalls} '{s.MostRepeatedToolName ?? "-"}', max_err_streak={s.MaxConsecutiveToolErrors}), input={s.TotalInputTokens:N0}, output={s.TotalOutputTokens:N0}, cache_hit={s.WeightedCacheHitRatePct.ToString("F1", CultureInfo.InvariantCulture)}%");
+        var durSuffix = s.TotalDurationMs > 0
+            ? string.Create(inv, $", duration={s.TotalDurationMs:N0}ms")
+            : string.Empty;
+        sb.AppendLine(string.Create(inv,
+            $"- metrics: chat_turns={s.ChatTurns}, tools={s.ToolCallCount} (errors={s.ToolErrorCount}, max_same_tool={s.MaxConsecutiveSameToolCalls} '{s.MostRepeatedToolName ?? "-"}', max_err_streak={s.MaxConsecutiveToolErrors}), input={s.TotalInputTokens:N0}, output={s.TotalOutputTokens:N0}, cache_hit={s.WeightedCacheHitRatePct:F1}%{durSuffix}"));
         sb.AppendLine("- triggered_rules:");
         foreach (var r in s.TriggeredRules)
         {
@@ -221,7 +286,7 @@ public sealed class AdvicePromptBuilder
             sb.AppendLine("- representative_turns:");
             foreach (var t in s.TurnExcerpts.Take(4))
             {
-                sb.AppendLine($"  - Turn#{t.TurnIndex} ({t.Model}, in={t.InputTokens:N0}, out={t.OutputTokens:N0}, cache={t.CacheReadInputTokens:N0})");
+                sb.AppendLine(string.Create(inv, $"  - Turn#{t.TurnIndex} ({t.Model}, in={t.InputTokens:N0}, out={t.OutputTokens:N0}, cache={t.CacheReadInputTokens:N0})"));
                 if (!string.IsNullOrWhiteSpace(t.InputExcerpt))
                     sb.AppendLine($"    - user/in: {t.InputExcerpt}");
                 if (!string.IsNullOrWhiteSpace(t.OutputExcerpt))
@@ -242,9 +307,18 @@ public sealed class AdvicePromptBuilder
         }
 
         wasTruncated = true;
-        // Preserve head + Markdown headings outline from the remaining portion
-        int headChars = Math.Max(200, (int)(maxChars * 0.75));
-        var head = content[..Math.Min(headChars, content.Length)];
+        var notice = string.Create(CultureInfo.InvariantCulture,
+            $"... [TRUNCATED: 元のサイズ {content.Length:N0} 文字 -> 予算上限により抜粋] ...");
+
+        if (maxChars <= notice.Length + 20)
+        {
+            return TextSafety.TruncateWithinBudget(content, maxChars, "...");
+        }
+
+        // Preserve head + Markdown headings outline from the remaining portion strictly within maxChars
+        int availableForHeadAndOutline = maxChars - notice.Length - 6;
+        int headChars = Math.Max(80, Math.Min(availableForHeadAndOutline, (int)(availableForHeadAndOutline * 0.78)));
+        var head = TextSafety.SafeSlice(content, headChars);
         var remainder = content[head.Length..];
 
         var outline = remainder
@@ -257,17 +331,21 @@ public sealed class AdvicePromptBuilder
         var sb = new StringBuilder();
         sb.AppendLine(head);
         sb.AppendLine();
-        sb.AppendLine($"... [TRUNCATED: 元のサイズ {content.Length:N0} 文字 -> 予算上限により抜粋] ...");
+        sb.AppendLine(notice);
         if (outline.Count > 0)
         {
-            sb.AppendLine("<!-- 省略部分の Markdown 見出し一覧 -->");
-            foreach (var h in outline)
+            const string outlineHeader = "<!-- 省略部分の Markdown 見出し一覧 -->";
+            if (sb.Length + outlineHeader.Length + outline[0].Length + 6 <= maxChars)
             {
-                if (sb.Length + h.Length + 4 > maxChars) break;
-                sb.AppendLine(h);
+                sb.AppendLine(outlineHeader);
+                foreach (var h in outline)
+                {
+                    if (sb.Length + h.Length + 2 > maxChars) break;
+                    sb.AppendLine(h);
+                }
             }
         }
 
-        return sb.ToString();
+        return sb.ToString().TrimEnd();
     }
 }

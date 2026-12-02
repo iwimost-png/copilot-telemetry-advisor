@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using CopilotTelemetryAdvisor.Core.Analysis;
 using CopilotTelemetryAdvisor.Core.Models;
 using Microsoft.Data.Sqlite;
 
@@ -16,7 +17,8 @@ public sealed record IngestFileState(
 public sealed record BatchInsertResult(
     int InsertedCount,
     int DuplicateSkippedCount,
-    int SessionsUpdatedCount);
+    int SessionsUpdatedCount,
+    IReadOnlyCollection<string>? TouchedSessionIds = null);
 
 public sealed record SessionAnalysisData(
     string SessionId,
@@ -189,7 +191,10 @@ public sealed class TelemetryRepository
                 END,
                 started_at_utc = MIN(sessions.started_at_utc, excluded.started_at_utc),
                 ended_at_utc = MAX(sessions.ended_at_utc, excluded.ended_at_utc),
-                updated_at_utc = excluded.updated_at_utc;
+                updated_at_utc = excluded.updated_at_utc
+            WHERE excluded.started_at_utc < sessions.started_at_utc
+               OR excluded.ended_at_utc > sessions.ended_at_utc
+               OR (sessions.source_client = 'unknown' AND excluded.source_client != 'unknown');
             """;
         var pSid = upsertSessionCmd.Parameters.Add("$sid", SqliteType.Text);
         var pClient = upsertSessionCmd.Parameters.Add("$client", SqliteType.Text);
@@ -355,7 +360,7 @@ public sealed class TelemetryRepository
                     FROM v_chat_spans c
                     WHERE c.session_id = sessions.session_id
                     GROUP BY c.effective_model
-                    ORDER BY COUNT(*) DESC, SUM(c.input_tokens) DESC
+                    ORDER BY COUNT(*) DESC, SUM(c.input_tokens) DESC, c.effective_model ASC
                     LIMIT 1
                 ),
                 tool_call_count = COALESCE((SELECT COUNT(*) FROM tool_calls t WHERE t.session_id = sessions.session_id), 0),
@@ -374,7 +379,7 @@ public sealed class TelemetryRepository
         }
 
         await tx.CommitAsync(cancellationToken);
-        return new BatchInsertResult(inserted, skipped, touchedSessions.Count);
+        return new BatchInsertResult(inserted, skipped, touchedSessions.Count, touchedSessions);
     }
 
     public async Task<IReadOnlyList<SessionAnalysisData>> GetSessionsForAnalysisAsync(
@@ -535,7 +540,10 @@ public sealed class TelemetryRepository
         {
             countCmd.CommandText = """
                 SELECT
-                    (SELECT COUNT(*) FROM sessions WHERE ended_at_utc < $cutoff),
+                    (SELECT COUNT(*) FROM sessions s
+                     WHERE s.ended_at_utc < $cutoff
+                        OR (EXISTS (SELECT 1 FROM spans sp WHERE sp.session_id = s.session_id AND sp.start_time_utc < $cutoff)
+                            AND NOT EXISTS (SELECT 1 FROM spans sp WHERE sp.session_id = s.session_id AND sp.start_time_utc >= $cutoff))),
                     (SELECT COUNT(*) FROM spans WHERE start_time_utc < $cutoff OR session_id IN (SELECT session_id FROM sessions WHERE ended_at_utc < $cutoff)),
                     (SELECT COUNT(*) FROM tool_calls WHERE start_time_utc < $cutoff OR session_id IN (SELECT session_id FROM sessions WHERE ended_at_utc < $cutoff));
                 """;
@@ -562,6 +570,27 @@ public sealed class TelemetryRepository
 
         await using (var tx = (SqliteTransaction)await conn.BeginTransactionAsync(cancellationToken))
         {
+            // Identify sessions that straddle the cutoff so we can delete empty ones
+            // or recompute aggregates for surviving sessions after partial span deletion.
+            var partiallyAffectedSessions = new List<string>();
+            using (var findStraddling = conn.CreateCommand())
+            {
+                findStraddling.Transaction = tx;
+                findStraddling.CommandText = """
+                    SELECT DISTINCT sp.session_id
+                    FROM spans sp
+                    INNER JOIN sessions s ON s.session_id = sp.session_id
+                    WHERE sp.start_time_utc < $cutoff
+                      AND s.ended_at_utc >= $cutoff;
+                    """;
+                findStraddling.Parameters.AddWithValue("$cutoff", cutoffStr);
+                await using var reader = await findStraddling.ExecuteReaderAsync(cancellationToken);
+                while (await reader.ReadAsync(cancellationToken))
+                {
+                    partiallyAffectedSessions.Add(reader.GetString(0));
+                }
+            }
+
             // Explicitly delete child tables first so AFTER DELETE triggers on `spans`
             // fire reliably and keep `spans_fts` synchronized (SQLite ON DELETE CASCADE
             // does not fire child triggers).
@@ -597,6 +626,63 @@ public sealed class TelemetryRepository
                 sessionsCount = await delSessions.ExecuteNonQueryAsync(cancellationToken);
             }
 
+            if (partiallyAffectedSessions.Count > 0)
+            {
+                var nowUtc = FormatUtc(DateTimeOffset.UtcNow);
+
+                using var delEmptySessionCmd = conn.CreateCommand();
+                delEmptySessionCmd.Transaction = tx;
+                delEmptySessionCmd.CommandText = """
+                    DELETE FROM sessions
+                    WHERE session_id = $sid
+                      AND NOT EXISTS (SELECT 1 FROM spans sp WHERE sp.session_id = $sid);
+                    """;
+                var pDelSid = delEmptySessionCmd.Parameters.Add("$sid", SqliteType.Text);
+
+                using var recalcSurvivingCmd = conn.CreateCommand();
+                recalcSurvivingCmd.Transaction = tx;
+                recalcSurvivingCmd.CommandText = """
+                    UPDATE sessions
+                    SET
+                        started_at_utc = COALESCE((SELECT MIN(sp.start_time_utc) FROM spans sp WHERE sp.session_id = sessions.session_id), started_at_utc),
+                        chat_turns = COALESCE((SELECT COUNT(*) FROM v_chat_spans c WHERE c.session_id = sessions.session_id), 0),
+                        total_input_tokens = COALESCE((SELECT SUM(c.input_tokens) FROM v_chat_spans c WHERE c.session_id = sessions.session_id), 0),
+                        total_output_tokens = COALESCE((SELECT SUM(c.output_tokens) FROM v_chat_spans c WHERE c.session_id = sessions.session_id), 0),
+                        total_cache_read_tokens = COALESCE((SELECT SUM(c.cache_read_input_tokens) FROM v_chat_spans c WHERE c.session_id = sessions.session_id), 0),
+                        total_cache_creation_tokens = COALESCE((SELECT SUM(c.cache_creation_input_tokens) FROM v_chat_spans c WHERE c.session_id = sessions.session_id), 0),
+                        primary_model = (
+                            SELECT c.effective_model
+                            FROM v_chat_spans c
+                            WHERE c.session_id = sessions.session_id
+                            GROUP BY c.effective_model
+                            ORDER BY COUNT(*) DESC, SUM(c.input_tokens) DESC, c.effective_model ASC
+                            LIMIT 1
+                        ),
+                        tool_call_count = COALESCE((SELECT COUNT(*) FROM tool_calls t WHERE t.session_id = sessions.session_id), 0),
+                        tool_error_count = COALESCE((SELECT SUM(t.is_error) FROM tool_calls t WHERE t.session_id = sessions.session_id), 0),
+                        updated_at_utc = $updated
+                    WHERE session_id = $sid;
+                    """;
+                var pSurvSid = recalcSurvivingCmd.Parameters.Add("$sid", SqliteType.Text);
+                var pSurvUpdated = recalcSurvivingCmd.Parameters.Add("$updated", SqliteType.Text);
+                pSurvUpdated.Value = nowUtc;
+
+                foreach (var sid in partiallyAffectedSessions)
+                {
+                    pDelSid.Value = sid;
+                    var deletedEmpty = await delEmptySessionCmd.ExecuteNonQueryAsync(cancellationToken);
+                    if (deletedEmpty > 0)
+                    {
+                        sessionsCount += deletedEmpty;
+                    }
+                    else
+                    {
+                        pSurvSid.Value = sid;
+                        await recalcSurvivingCmd.ExecuteNonQueryAsync(cancellationToken);
+                    }
+                }
+            }
+
             await tx.CommitAsync(cancellationToken);
         }
 
@@ -607,9 +693,16 @@ public sealed class TelemetryRepository
             vacCmd.CommandText = """
                 PRAGMA wal_checkpoint(TRUNCATE);
                 VACUUM;
+                PRAGMA optimize;
                 """;
             await vacCmd.ExecuteNonQueryAsync(cancellationToken);
             vacuumed = true;
+        }
+        else
+        {
+            using var optCmd = conn.CreateCommand();
+            optCmd.CommandText = "PRAGMA optimize;";
+            await optCmd.ExecuteNonQueryAsync(cancellationToken);
         }
 
         return new PurgeResult
@@ -623,9 +716,143 @@ public sealed class TelemetryRepository
         };
     }
 
-    public async Task<IReadOnlyList<SearchHit>> SearchMessagesAsync(
+    public async Task<DatabaseStats> GetDatabaseStatsAsync(CancellationToken cancellationToken = default)
+    {
+        await using var conn = await OpenConnectionAsync(cancellationToken);
+
+        string journalMode = "unknown";
+        using (var jmCmd = conn.CreateCommand())
+        {
+            jmCmd.CommandText = "PRAGMA journal_mode;";
+            journalMode = (string?)await jmCmd.ExecuteScalarAsync(cancellationToken) ?? "unknown";
+        }
+
+        int trackedFiles = 0;
+        int totalSessions = 0;
+        int totalSpans = 0;
+        int totalChatSpans = 0;
+        int totalToolCalls = 0;
+        int totalToolErrors = 0;
+        string? earliestSpanUtc = null;
+        string? latestSpanUtc = null;
+        long totalChatIn = 0;
+        long totalChatOut = 0;
+        long totalChatCacheRead = 0;
+        long totalChatCacheCreate = 0;
+
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = """
+                SELECT
+                    (SELECT COUNT(*) FROM ingest_files),
+                    (SELECT COUNT(*) FROM sessions),
+                    (SELECT COUNT(*) FROM spans),
+                    (SELECT COUNT(*) FROM v_chat_spans),
+                    (SELECT COUNT(*) FROM tool_calls),
+                    (SELECT COALESCE(SUM(is_error), 0) FROM tool_calls),
+                    (SELECT MIN(start_time_utc) FROM spans),
+                    (SELECT MAX(start_time_utc) FROM spans),
+                    (SELECT COALESCE(SUM(input_tokens), 0) FROM v_chat_spans),
+                    (SELECT COALESCE(SUM(output_tokens), 0) FROM v_chat_spans),
+                    (SELECT COALESCE(SUM(cache_read_input_tokens), 0) FROM v_chat_spans),
+                    (SELECT COALESCE(SUM(cache_creation_input_tokens), 0) FROM v_chat_spans);
+                """;
+            await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+            if (await reader.ReadAsync(cancellationToken))
+            {
+                trackedFiles = reader.GetInt32(0);
+                totalSessions = reader.GetInt32(1);
+                totalSpans = reader.GetInt32(2);
+                totalChatSpans = reader.GetInt32(3);
+                totalToolCalls = reader.GetInt32(4);
+                totalToolErrors = reader.GetInt32(5);
+                earliestSpanUtc = reader.IsDBNull(6) ? null : reader.GetString(6);
+                latestSpanUtc = reader.IsDBNull(7) ? null : reader.GetString(7);
+                totalChatIn = reader.GetInt64(8);
+                totalChatOut = reader.GetInt64(9);
+                totalChatCacheRead = reader.GetInt64(10);
+                totalChatCacheCreate = reader.GetInt64(11);
+            }
+        }
+
+        var clients = new List<ClientCountStat>();
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = """
+                SELECT source_client, COUNT(*)
+                FROM sessions
+                GROUP BY source_client
+                ORDER BY COUNT(*) DESC, source_client ASC;
+                """;
+            await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                clients.Add(new ClientCountStat(reader.GetString(0), reader.GetInt32(1)));
+            }
+        }
+
+        var topModels = new List<ModelCountStat>();
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = """
+                SELECT effective_model, COUNT(*), SUM(input_tokens), SUM(cache_read_input_tokens)
+                FROM v_chat_spans
+                GROUP BY effective_model
+                ORDER BY SUM(input_tokens) DESC, COUNT(*) DESC, effective_model ASC
+                LIMIT 10;
+                """;
+            await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                var inTok = reader.GetInt64(2);
+                var cacheRead = reader.GetInt64(3);
+                topModels.Add(new ModelCountStat(
+                    Model: reader.GetString(0),
+                    ChatTurns: reader.GetInt32(1),
+                    InputTokens: inTok,
+                    CacheReadInputTokens: cacheRead,
+                    WeightedCacheHitRatePct: MetricsCalculator.ComputeWeightedCacheHitRatePct(cacheRead, inTok)));
+            }
+        }
+
+        long dbSize = File.Exists(_dbPath) ? new FileInfo(_dbPath).Length : 0;
+        var walPath = _dbPath + "-wal";
+        long walSize = File.Exists(walPath) ? new FileInfo(walPath).Length : 0;
+
+        return new DatabaseStats
+        {
+            DbPath = _dbPath,
+            DbSizeBytes = dbSize,
+            WalSizeBytes = walSize,
+            JournalMode = journalMode,
+            TrackedIngestFiles = trackedFiles,
+            TotalSessions = totalSessions,
+            TotalSpans = totalSpans,
+            TotalChatSpans = totalChatSpans,
+            TotalToolCalls = totalToolCalls,
+            TotalToolErrors = totalToolErrors,
+            EarliestSpanUtc = earliestSpanUtc,
+            LatestSpanUtc = latestSpanUtc,
+            TotalChatInputTokens = totalChatIn,
+            TotalChatOutputTokens = totalChatOut,
+            TotalChatCacheReadTokens = totalChatCacheRead,
+            TotalChatCacheCreationTokens = totalChatCacheCreate,
+            WeightedCacheHitRatePct = MetricsCalculator.ComputeWeightedCacheHitRatePct(totalChatCacheRead, totalChatIn),
+            Clients = clients,
+            TopModels = topModels
+        };
+    }
+
+    public Task<IReadOnlyList<SearchHit>> SearchMessagesAsync(
         string query,
         int limit = 20,
+        CancellationToken cancellationToken = default) =>
+        SearchMessagesAsync(query, limit, filter: null, cancellationToken);
+
+    public async Task<IReadOnlyList<SearchHit>> SearchMessagesAsync(
+        string query,
+        int limit,
+        SearchFilter? filter,
         CancellationToken cancellationToken = default)
     {
         var trimmed = query.Trim();
@@ -635,15 +862,23 @@ public sealed class TelemetryRepository
         limit = Math.Clamp(limit, 1, 200);
         await using var conn = await OpenConnectionAsync(cancellationToken);
 
-        // FTS5 trigram requires >= 3 characters per token; fall back to LIKE for <= 2 chars.
-        bool useFts = trimmed.Length >= 3;
-        var hits = new List<SearchHit>();
+        var tokens = trimmed
+            .Split([' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
 
+        // FTS5 trigram requires >= 3 Unicode scalar values per token; use SQL LIKE for shorter tokens.
+        var ftsTokens = tokens.Where(t => CountRunes(t) >= 3).ToList();
+        var shortTokens = tokens.Where(t => CountRunes(t) < 3).ToList();
+
+        string searchMode;
         using var cmd = conn.CreateCommand();
-        if (useFts)
+        var sql = new StringBuilder();
+
+        if (ftsTokens.Count > 0)
         {
-            var sanitizedFts = BuildSafeTrigramQuery(trimmed);
-            cmd.CommandText = """
+            searchMode = shortTokens.Count == 0 ? "fts5-trigram" : "fts5+like";
+            sql.Append("""
                 SELECT
                     s.id, s.session_id, s.trace_id, s.span_id, s.operation_name,
                     COALESCE(NULLIF(s.response_model, ''), NULLIF(s.request_model, ''), '') AS model,
@@ -652,32 +887,69 @@ public sealed class TelemetryRepository
                 FROM spans_fts f
                 INNER JOIN spans s ON s.id = f.rowid
                 WHERE spans_fts MATCH $q
-                ORDER BY s.start_time_unix_nano DESC
-                LIMIT $limit;
-                """;
-            cmd.Parameters.AddWithValue("$q", sanitizedFts);
-            cmd.Parameters.AddWithValue("$limit", limit);
+                """);
+            cmd.Parameters.AddWithValue("$q", BuildSafeTrigramQuery(ftsTokens));
         }
         else
         {
-            cmd.CommandText = """
+            searchMode = "like-fallback";
+            sql.Append("""
                 SELECT
                     s.id, s.session_id, s.trace_id, s.span_id, s.operation_name,
                     COALESCE(NULLIF(s.response_model, ''), NULLIF(s.request_model, ''), '') AS model,
                     s.start_time_utc,
                     s.input_messages, s.output_messages, s.status_message
                 FROM spans s
-                WHERE COALESCE(s.input_messages, '') LIKE $like ESCAPE '\'
-                   OR COALESCE(s.output_messages, '') LIKE $like ESCAPE '\'
-                   OR COALESCE(s.status_message, '') LIKE $like ESCAPE '\'
-                ORDER BY s.start_time_unix_nano DESC
-                LIMIT $limit;
-                """;
-            var escaped = trimmed.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_");
-            cmd.Parameters.AddWithValue("$like", $"%{escaped}%");
-            cmd.Parameters.AddWithValue("$limit", limit);
+                WHERE 1 = 1
+                """);
         }
 
+        for (int i = 0; i < shortTokens.Count; i++)
+        {
+            var paramName = $"$like{i}";
+            sql.AppendLine();
+            sql.Append($"  AND (COALESCE(s.input_messages, '') LIKE {paramName} ESCAPE '\\' OR COALESCE(s.output_messages, '') LIKE {paramName} ESCAPE '\\' OR COALESCE(s.status_message, '') LIKE {paramName} ESCAPE '\\')");
+            cmd.Parameters.AddWithValue(paramName, $"%{EscapeLike(shortTokens[i])}%");
+        }
+
+        if (filter is not null)
+        {
+            if (!string.IsNullOrWhiteSpace(filter.SessionId))
+            {
+                sql.AppendLine();
+                sql.Append("  AND s.session_id = $filterSessionId");
+                cmd.Parameters.AddWithValue("$filterSessionId", filter.SessionId.Trim());
+            }
+
+            if (!string.IsNullOrWhiteSpace(filter.OperationName))
+            {
+                sql.AppendLine();
+                sql.Append("  AND s.operation_name = $filterOp");
+                cmd.Parameters.AddWithValue("$filterOp", filter.OperationName.Trim().ToLowerInvariant());
+            }
+
+            if (filter.FromUtc.HasValue)
+            {
+                sql.AppendLine();
+                sql.Append("  AND s.start_time_utc >= $filterFrom");
+                cmd.Parameters.AddWithValue("$filterFrom", FormatUtc(filter.FromUtc.Value));
+            }
+
+            if (filter.ToUtc.HasValue)
+            {
+                sql.AppendLine();
+                sql.Append("  AND s.start_time_utc < $filterTo");
+                cmd.Parameters.AddWithValue("$filterTo", FormatUtc(filter.ToUtc.Value));
+            }
+        }
+
+        sql.AppendLine();
+        sql.AppendLine("ORDER BY s.start_time_unix_nano DESC");
+        sql.Append("LIMIT $limit;");
+        cmd.CommandText = sql.ToString();
+        cmd.Parameters.AddWithValue("$limit", limit);
+
+        var hits = new List<SearchHit>();
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
@@ -694,24 +966,16 @@ public sealed class TelemetryRepository
                 OperationName = reader.IsDBNull(4) ? null : reader.GetString(4),
                 Model = string.IsNullOrEmpty(reader.GetString(5)) ? null : reader.GetString(5),
                 StartTimeUtc = reader.GetString(6),
-                MatchedExcerpt = ExtractSnippet(trimmed, inputMsg, outputMsg, statusMsg),
-                SearchMode = useFts ? "fts5-trigram" : "like-fallback"
+                MatchedExcerpt = ExtractSnippet(trimmed, tokens, inputMsg, outputMsg, statusMsg),
+                SearchMode = searchMode
             });
         }
 
         return hits;
     }
 
-    private static string BuildSafeTrigramQuery(string input)
+    private static string BuildSafeTrigramQuery(IReadOnlyList<string> validTokens)
     {
-        var tokens = input.Split([' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
-        var validTokens = tokens.Where(t => t.Length >= 3).ToList();
-        if (validTokens.Count == 0)
-        {
-            var escapedWhole = input.Replace("\"", "\"\"");
-            return $"\"{escapedWhole}\"";
-        }
-
         var sb = new StringBuilder();
         for (int i = 0; i < validTokens.Count; i++)
         {
@@ -721,24 +985,50 @@ public sealed class TelemetryRepository
         return sb.ToString();
     }
 
-    private static string ExtractSnippet(string needle, params string?[] fields)
+    private static string EscapeLike(string value) =>
+        value.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_");
+
+    private static int CountRunes(string value)
     {
-        foreach (var field in fields)
+        int count = 0;
+        foreach (var _ in value.EnumerateRunes())
+            count++;
+        return count;
+    }
+
+    private static string ExtractSnippet(string fullNeedle, IReadOnlyList<string> tokens, params string?[] fields)
+    {
+        var candidates = new List<string> { fullNeedle };
+        foreach (var token in tokens.OrderByDescending(t => t.Length))
         {
-            if (string.IsNullOrEmpty(field)) continue;
-            var idx = field.IndexOf(needle, StringComparison.OrdinalIgnoreCase);
-            if (idx >= 0)
+            if (!token.Equals(fullNeedle, StringComparison.OrdinalIgnoreCase))
+                candidates.Add(token);
+        }
+
+        foreach (var needle in candidates)
+        {
+            foreach (var field in fields)
             {
-                var start = Math.Max(0, idx - 60);
-                var len = Math.Min(field.Length - start, 180);
-                var snippet = field.Substring(start, len).Replace('\r', ' ').Replace('\n', ' ');
-                return (start > 0 ? "..." : "") + snippet + (start + len < field.Length ? "..." : "");
+                if (string.IsNullOrEmpty(field)) continue;
+                var idx = field.IndexOf(needle, StringComparison.OrdinalIgnoreCase);
+                if (idx >= 0)
+                {
+                    var start = Math.Max(0, idx - 60);
+                    if (start > 0 && char.IsLowSurrogate(field[start]))
+                        start++;
+
+                    var remaining = field.Length - start;
+                    var len = Math.Min(remaining, 180);
+                    var slice = TextSafety.SafeSlice(field[start..], len);
+                    var snippet = slice.Replace('\r', ' ').Replace('\n', ' ');
+                    return (start > 0 ? "..." : "") + snippet + (start + slice.Length < field.Length ? "..." : "");
+                }
             }
         }
 
         var fallback = fields.FirstOrDefault(f => !string.IsNullOrEmpty(f)) ?? string.Empty;
         fallback = fallback.Replace('\r', ' ').Replace('\n', ' ');
-        return fallback.Length > 180 ? fallback[..180] + "..." : fallback;
+        return fallback.Length > 180 ? TextSafety.SafeSlice(fallback, 180) + "..." : fallback;
     }
 
     private static IngestFileState ReadIngestFileState(SqliteDataReader reader) =>

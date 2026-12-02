@@ -252,6 +252,263 @@ public sealed class AdviceTests : IDisposable
         Assert.Contains("+ ビルド前に using 名前空間を確認する", reportMd);
     }
 
+    [Fact]
+    public async Task AssetScanner_FindsBuildAndDataNamedSkills_AgentsMd_AndCustomAgents()
+    {
+        var repoDir = Path.Combine(_tempDir, "topic-skills-repo");
+        Directory.CreateDirectory(Path.Combine(repoDir, ".github", "skills", "build"));
+        Directory.CreateDirectory(Path.Combine(repoDir, ".github", "skills", "data"));
+        Directory.CreateDirectory(Path.Combine(repoDir, ".github", "agents"));
+        Directory.CreateDirectory(Path.Combine(repoDir, "build", "generated"));
+
+        await File.WriteAllTextAsync(Path.Combine(repoDir, "AGENTS.md"), "# Agent Guidelines");
+        await File.WriteAllTextAsync(Path.Combine(repoDir, ".github", "agents", "reviewer.agent.md"), "# Reviewer Agent");
+        await File.WriteAllTextAsync(Path.Combine(repoDir, ".github", "skills", "build", "SKILL.md"), "# Build Skill");
+        await File.WriteAllTextAsync(Path.Combine(repoDir, ".github", "skills", "data", "SKILL.md"), "# Data Skill");
+        // Outside .github/skills -> still excluded
+        await File.WriteAllTextAsync(Path.Combine(repoDir, "build", "generated", "SKILL.md"), "# Ignored Build Output");
+
+        var scanner = new CopilotAssetScanner();
+        var assets = await scanner.ScanAsync(repoDir);
+        var paths = assets.Select(a => a.RelativePath).ToList();
+
+        Assert.Contains("AGENTS.md", paths);
+        Assert.Contains(".github/agents/reviewer.agent.md", paths);
+        Assert.Contains(".github/skills/build/SKILL.md", paths);
+        Assert.Contains(".github/skills/data/SKILL.md", paths);
+        Assert.DoesNotContain(paths, p => p.StartsWith("build/", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void PromptBuilder_EnforcesMaxPromptCharsWithLargeAssets_AndUsesDynamicFences()
+    {
+        var report = BuildSampleReport(sessionCount: 5);
+        var instructionWithFence = "# Guide\n```csharp\nConsole.WriteLine(\"hello\");\n```\n" + new string('Z', 9000);
+        var assets = new List<CopilotAssetFile>
+        {
+            new(".github/copilot-instructions.md", "copilot-instructions", instructionWithFence, instructionWithFence.Length)
+        };
+
+        // Tight MaxPromptChars with default large MaxInstructionsTotalChars (14,000) must STILL fit and include sessions
+        var options = new AdviceOptions { MaxPromptChars = 5500 };
+        var prompt = new AdvicePromptBuilder(options).Build(report, assets);
+
+        Assert.True(prompt.WasTruncated);
+        Assert.True(prompt.TotalChars <= options.MaxPromptChars, $"Expected TotalChars ({prompt.TotalChars}) <= {options.MaxPromptChars}");
+        Assert.True(prompt.IncludedSessionsCount >= 1, "Assets must not starve inefficient sessions from the prompt");
+        Assert.Contains("````markdown", prompt.UserPrompt); // 4-backtick outer fence protects inner ```csharp block
+    }
+
+    [Fact]
+    public void ChatClientFactory_RejectsNonHttpSchemes()
+    {
+        Assert.Throws<InvalidOperationException>(() => AdvisorChatClientFactory.Create(new AdviceOptions
+        {
+            Provider = "OpenAICompatible",
+            OpenAICompatible = new OpenAICompatibleOptions
+            {
+                Endpoint = "file:///etc/passwd",
+                ApiKey = "sk-test",
+                Model = "gpt-4.1-mini"
+            }
+        }));
+
+        Assert.Throws<InvalidOperationException>(() => AdvisorChatClientFactory.Create(new AdviceOptions
+        {
+            Provider = "AzureOpenAI",
+            AzureOpenAI = new AzureOpenAIOptions
+            {
+                Endpoint = "ftp://example.openai.azure.com/",
+                ApiKey = "dummy-key",
+                Deployment = "gpt-4.1-mini"
+            }
+        }));
+    }
+
+    [Fact]
+    public async Task ImprovementAdvisorService_OmitsNullTemperature_AndReportsOmittedAssets()
+    {
+        var repoDir = Path.Combine(_tempDir, "omitted-assets-repo");
+        Directory.CreateDirectory(Path.Combine(repoDir, ".github", "skills", "s1"));
+        Directory.CreateDirectory(Path.Combine(repoDir, ".github", "skills", "s2"));
+        await File.WriteAllTextAsync(Path.Combine(repoDir, ".github", "copilot-instructions.md"), new string('A', 2000));
+        await File.WriteAllTextAsync(Path.Combine(repoDir, ".github", "skills", "s1", "SKILL.md"), new string('B', 2000));
+        await File.WriteAllTextAsync(Path.Combine(repoDir, ".github", "skills", "s2", "SKILL.md"), new string('C', 2000));
+
+        var fakeClient = new FakeChatClient("## 1. エグゼクティブサマリー\nOK");
+        var options = new AdviceOptions
+        {
+            Temperature = null,
+            MaxInstructionsTotalChars = 600,
+            MaxInstructionCharsPerFile = 500
+        };
+        var service = new ImprovementAdvisorService(fakeClient, options);
+        var result = await service.GenerateAdviceAsync(BuildSampleReport(1), repoDir, "OpenAICompatible", "o3");
+
+        Assert.Null(fakeClient.LastChatOptions?.Temperature);
+        Assert.Equal(3, result.ScannedAssets.Count);
+        Assert.True(result.PromptInfo.IncludedAssetsCount < 3);
+        Assert.Contains("予算上限により抜粋省略", result.MarkdownReport);
+    }
+
+    [Fact]
+    public async Task ProcessChatClient_HandlesNormalOutput_EarlyExitStderr_AndTimeout()
+    {
+        bool isWindows = OperatingSystem.IsWindows();
+        string shell = isWindows ? "cmd.exe" : "/bin/sh";
+
+        // 1. Echo stdin to stdout
+        var echoClient = new ProcessChatClient(new CopilotCliProviderOptions
+        {
+            Executable = shell,
+            Arguments = isWindows ? "/c more" : "-c \"cat\"",
+            TimeoutSeconds = 10
+        });
+        var okResp = await echoClient.GetResponseAsync([new ChatMessage(ChatRole.User, "hello-process-client")]);
+        Assert.Contains("hello-process-client", okResp.Text);
+
+        // 2. Exit immediately with non-zero exit code & stderr BEFORE reading large stdin (Broken Pipe resilience)
+        var failClient = new ProcessChatClient(new CopilotCliProviderOptions
+        {
+            Executable = shell,
+            Arguments = isWindows ? "/c echo real-cli-failure 1>&2 & exit /b 3" : "-c \"echo real-cli-failure >&2; exit 3\"",
+            TimeoutSeconds = 10
+        });
+        var largePrompt = new string('X', 256_000);
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            failClient.GetResponseAsync([new ChatMessage(ChatRole.User, largePrompt)]));
+        Assert.Contains("real-cli-failure", ex.Message);
+
+        // 3. Process exceeds timeout -> killed and throws TimeoutException
+        var slowClient = new ProcessChatClient(new CopilotCliProviderOptions
+        {
+            Executable = shell,
+            Arguments = isWindows ? "/c ping -n 6 127.0.0.1 >nul" : "-c \"sleep 5\"",
+            TimeoutSeconds = 1
+        });
+        await Assert.ThrowsAsync<TimeoutException>(() =>
+            slowClient.GetResponseAsync([new ChatMessage(ChatRole.User, "wait")]));
+    }
+
+    [Fact]
+    public void PromptBuilder_RedactsSecretsInAssetsAndSessions_AndIncludesLatencyAndClients()
+    {
+        var baseReport = BuildSampleReport(sessionCount: 1);
+        var reportWithExtras = baseReport with
+        {
+            Overall = baseReport.Overall with { TotalChatDurationMs = 90_000, AvgChatLatencyMs = 300.0 },
+            Models =
+            [
+                baseReport.Models[0] with { AvgLatencyMs = 450.0, P95LatencyMs = 1200 }
+            ],
+            Clients =
+            [
+                new ClientMetrics { SourceClient = "vscode-chat", SessionCount = 40, ChatTurns = 200, ToolCalls = 80, ToolErrors = 10, InputTokens = 700_000, OutputTokens = 30_000, CacheReadInputTokens = 350_000, WeightedCacheHitRatePct = 50.0 },
+                new ClientMetrics { SourceClient = "copilot-cli", SessionCount = 20, ChatTurns = 100, ToolCalls = 40, ToolErrors = 14, InputTokens = 300_000, OutputTokens = 20_000, CacheReadInputTokens = 100_000, WeightedCacheHitRatePct = 33.33 }
+            ]
+        };
+
+        var dummyGhToken = "ghp" + "_AccidentalAssetToken1234567890abcd";
+        var leakyAsset = new CopilotAssetFile(
+            ".github/copilot-instructions.md",
+            "copilot-instructions",
+            $"Do NOT leak {dummyGhToken} or https://acct.blob.core.windows.net/c?sig=AbCdEfGhIjKlMnOpQrStUvWxYz%3D",
+            120);
+
+        var prompt = new AdvicePromptBuilder(new AdviceOptions { RedactPromptSecrets = true })
+            .Build(reportWithExtras, [leakyAsset]);
+
+        Assert.DoesNotContain(dummyGhToken, prompt.UserPrompt);
+        Assert.DoesNotContain("AbCdEfGhIjKlMnOpQrStUvWxYz%3D", prompt.UserPrompt);
+        Assert.Contains("[REDACTED]", prompt.UserPrompt);
+        Assert.Contains("avg_ms | p95_ms", prompt.UserPrompt);
+        Assert.Contains("## クライアント別利用状況", prompt.UserPrompt);
+        Assert.Contains("vscode-chat", prompt.UserPrompt);
+        Assert.Contains("copilot-cli", prompt.UserPrompt);
+    }
+
+    [Fact]
+    public async Task ImprovementAdvisorService_RetriesTransientErrors_FailsFastOnAuthError_AndEnforcesTimeout()
+    {
+        var repoDir = Path.Combine(_tempDir, "retry-repo");
+        Directory.CreateDirectory(repoDir);
+        var report = BuildSampleReport(1);
+
+        // 1. Retries transient HttpRequestException + HTTP 429 ClientResultException and succeeds on attempt 3
+        var warnings = new List<string>();
+        var retryClient = new ScriptedChatClient([
+            _ => throw new HttpRequestException("Service Unavailable", null, System.Net.HttpStatusCode.ServiceUnavailable),
+            _ => throw new System.ClientModel.ClientResultException("Too Many Requests", new FakePipelineResponse(429)),
+            _ => Task.FromResult(new ChatResponse(new ChatMessage(ChatRole.Assistant, "## 1. エグゼクティブサマリー\nRecovered")))
+        ]);
+        var service = new ImprovementAdvisorService(
+            retryClient,
+            new AdviceOptions { MaxRetries = 3, RetryBaseDelayMs = 0, RequestTimeoutSeconds = 30 },
+            onWarning: warnings.Add);
+
+        var result = await service.GenerateAdviceAsync(report, repoDir, "OpenAICompatible", "gpt-4.1-mini");
+        Assert.Equal(3, retryClient.CallCount);
+        Assert.Equal(2, warnings.Count);
+        Assert.Contains("HTTP 503", warnings[0]);
+        Assert.Contains("HTTP 429", warnings[1]);
+        Assert.Contains("Recovered", result.MarkdownReport);
+
+        // 2. Non-transient HTTP 401 ClientResultException fails fast on first attempt (no retry)
+        var authFailClient = new ScriptedChatClient([
+            _ => throw new System.ClientModel.ClientResultException("Unauthorized", new FakePipelineResponse(401))
+        ]);
+        var authService = new ImprovementAdvisorService(
+            authFailClient,
+            new AdviceOptions { MaxRetries = 3, RetryBaseDelayMs = 0, RequestTimeoutSeconds = 30 });
+        await Assert.ThrowsAsync<System.ClientModel.ClientResultException>(() =>
+            authService.GenerateAdviceAsync(report, repoDir, "OpenAICompatible", "gpt-4.1-mini"));
+        Assert.Equal(1, authFailClient.CallCount);
+
+        // 3. Per-attempt timeout throws TimeoutException when MaxRetries = 0
+        var slowClient = new ScriptedChatClient([
+            async ct =>
+            {
+                await Task.Delay(TimeSpan.FromSeconds(10), ct);
+                return new ChatResponse(new ChatMessage(ChatRole.Assistant, "too late"));
+            }
+        ]);
+        var timeoutService = new ImprovementAdvisorService(
+            slowClient,
+            new AdviceOptions { MaxRetries = 0, RetryBaseDelayMs = 0, RequestTimeoutSeconds = 1 });
+        await Assert.ThrowsAsync<TimeoutException>(() =>
+            timeoutService.GenerateAdviceAsync(report, repoDir, "OpenAICompatible", "gpt-4.1-mini"));
+        Assert.Equal(1, slowClient.CallCount);
+    }
+
+    [Fact]
+    public async Task Advise_IsBackwardsCompatible_WithExampleAnalysisJson()
+    {
+        // Locate docs/examples/analysis.example.json from test output directory
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        string? examplePath = null;
+        while (dir is not null)
+        {
+            var candidate = Path.Combine(dir.FullName, "docs", "examples", "analysis.example.json");
+            if (File.Exists(candidate))
+            {
+                examplePath = candidate;
+                break;
+            }
+            dir = dir.Parent;
+        }
+        Assert.NotNull(examplePath);
+
+        var previewPath = Path.Combine(_tempDir, "compat-preview.md");
+        var stdout = new StringWriter();
+        var stderr = new StringWriter();
+        var rc = await CliRunner.RunAsync(
+            ["advise", "--input", examplePath!, "--repo", _tempDir, "--out", previewPath, "--dry-run-prompt"],
+            stdout, stderr, _tempDir);
+
+        Assert.Equal(0, rc);
+        Assert.True(File.Exists(previewPath));
+    }
+
     private static AnalysisReport BuildSampleReport(int sessionCount)
     {
         var sessions = Enumerable.Range(1, sessionCount).Select(i => new InefficientSessionReport
@@ -324,10 +581,57 @@ public sealed class AdviceTests : IDisposable
         };
     }
 
+    private sealed class FakePipelineResponse(int status) : System.ClientModel.Primitives.PipelineResponse
+    {
+        public override int Status => status;
+        public override string ReasonPhrase => string.Empty;
+        protected override System.ClientModel.Primitives.PipelineResponseHeaders HeadersCore { get; } = new EmptyHeaders();
+        public override Stream? ContentStream { get; set; }
+        public override BinaryData Content => BinaryData.Empty;
+        public override BinaryData BufferContent(CancellationToken cancellationToken = default) => BinaryData.Empty;
+        public override ValueTask<BinaryData> BufferContentAsync(CancellationToken cancellationToken = default) => ValueTask.FromResult(BinaryData.Empty);
+        public override void Dispose() { }
+
+        private sealed class EmptyHeaders : System.ClientModel.Primitives.PipelineResponseHeaders
+        {
+            public override bool TryGetValue(string name, out string? value) { value = null; return false; }
+            public override bool TryGetValues(string name, out IEnumerable<string>? values) { values = null; return false; }
+            public override IEnumerator<KeyValuePair<string, string>> GetEnumerator() => Enumerable.Empty<KeyValuePair<string, string>>().GetEnumerator();
+        }
+    }
+
+    private sealed class ScriptedChatClient(IReadOnlyList<Func<CancellationToken, Task<ChatResponse>>> steps) : IChatClient
+    {
+        public int CallCount { get; private set; }
+
+        public Task<ChatResponse> GetResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            CancellationToken cancellationToken = default)
+        {
+            var idx = Math.Min(CallCount, steps.Count - 1);
+            CallCount++;
+            return steps[idx](cancellationToken);
+        }
+
+        public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            await Task.CompletedTask;
+            yield break;
+        }
+
+        public object? GetService(Type serviceType, object? serviceKey = null) => null;
+        public void Dispose() { }
+    }
+
     private sealed class FakeChatClient(string replyText) : IChatClient
     {
         public int CallCount { get; private set; }
         public string LastUserPrompt { get; private set; } = string.Empty;
+        public ChatOptions? LastChatOptions { get; private set; }
 
         public Task<ChatResponse> GetResponseAsync(
             IEnumerable<ChatMessage> messages,
@@ -335,6 +639,7 @@ public sealed class AdviceTests : IDisposable
             CancellationToken cancellationToken = default)
         {
             CallCount++;
+            LastChatOptions = options;
             LastUserPrompt = messages.LastOrDefault(m => m.Role == ChatRole.User)?.Text ?? string.Empty;
             var response = new ChatResponse(new ChatMessage(ChatRole.Assistant, replyText))
             {

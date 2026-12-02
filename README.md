@@ -20,7 +20,7 @@ GitHub Copilot（VS Code Chat / Copilot CLI）の OpenTelemetry（OTel）テレ�
 ## セキュリティ・集計上の厳守事項
 
 - **外部非公開**: OTel Collector の受信口は `127.0.0.1:4318` のみにバインド。
-- **事前マスキング**: JSONL 出力前に OTel Collector の `transform` プロセッサで `ghp_*` / `github_pat_*` / `sk-*` / `Bearer *` / `Basic *` / AWS・Google・Slack キー / 秘密鍵 / 接続文字列パスワード等を `[REDACTED]` に置換（Span Attributes / Span Events / Status Message のすべてを対象）。
+- **事前マスキング＋多層防御（Defense-in-Depth）**: JSONL 出力前に OTel Collector の `transform` プロセッサで `ghp_*` / `github_pat_*` / `sk-*` / `Bearer *` / `Basic *` / AWS・Google・Slack キー / Azure SAS `sig=` / 秘密鍵 / URL 認証情報 / 接続文字列パスワード（クォート付き含む）等を `[REDACTED]` に置換（Span Attributes / Span Events / Status Message のすべてを対象）。さらに C# 側の `SecretRedactor` により、SQLite 取り込み時および LLM 送信直前（リポジトリ指示書・Skill 含む）にも二重にマスキングを実施します。
 - **肥大化防止**: `gen_ai.tool.definitions` 属性を削除した上で、サイズ・世代・日数ローテーション付き JSONL へ保存。
 - **機密・収集データの非追跡**: `.env`、`data/`、`tools/`、`output/` は `.gitignore` で除外。
 - **メトリクス二重計上防止（Phase 2）**: トークン集計は `gen_ai.operation.name == "chat"` のスパンのみを対象とし、親スパン `invoke_agent` との二重計上を防止。
@@ -130,7 +130,7 @@ Restart-Service -Name CopilotOtelCollector
 リポジトリ直下から `dotnet run --project src/CopilotTelemetryAdvisor.Cli -- <command>` で実行できます。設定の既定値は [appsettings.json](src/CopilotTelemetryAdvisor.Cli/appsettings.json) にあり、`appsettings.Local.json` / `.env` / 環境変数（`CTA_RAW_DIR`, `CTA_DB_PATH`, `CTA_OUTPUT_DIR`, `CTA_RETENTION_DAYS`）/ CLI オプションで上書き可能です。
 
 #### 1. `ingest`（JSONL の冪等差分取り込み）
-OTel Collector が出力した JSONL ファイル群（ローテーション済みファイル含む）を SQLite（WAL モード＋FTS5）へ取り込みます。`trace_id` + `span_id` の一意制約およびファイル先頭ハッシュ＋バイトオフセット管理により、何度実行しても重複しません。
+OTel Collector が出力した JSONL ファイル群（ローテーション済みファイルおよび `.jsonl.gz` 圧縮アーカイブ含む）を SQLite（WAL モード＋FTS5）へ取り込みます。`trace_id` + `span_id` の一意制約およびファイル先頭ハッシュ＋バイトオフセット管理により、何度実行しても重複しません。取り込み時に C# 側でも多層防御の機密マスキング（`Ingest.EnableDefenseInDepthRedaction`）を適用します。
 
 ```powershell
 # 既定パス（./data/raw -> ./data/telemetry.db）から取り込み
@@ -144,7 +144,7 @@ dotnet run --project src/CopilotTelemetryAdvisor.Cli -- ingest `
 ```
 
 #### 2. `analyze`（メトリクス集計・非効率セッション上位抽出）
-指定期間の `gen_ai.operation.name == "chat"` スパンのみを対象にモデル別トークン数・トークン加重キャッシュヒット率を集計し、4 ルール（迷走ターン超過／ツール失敗連鎖・連続リトライ／コンテキスト肥大・低キャッシュ率／高単価モデル過剰選択）で上位 5〜10%（既定 10%）のセッションを抽出します。
+指定期間の `gen_ai.operation.name == "chat"` スパンのみを対象にモデル別トークン数・トークン加重キャッシュヒット率・応答レイテンシ（平均 / P95）・クライアント別利用状況を集計し、4 ルール（迷走ターン超過／ツール失敗連鎖・連続リトライ／コンテキスト肥大・低キャッシュ率／高単価モデル過剰選択）で上位 5〜10%（既定 10%）のセッションを抽出します。OTel GenAI の構造化メッセージ配列からはシステムプロンプトを除いた実際のユーザー／アシスタント発話を自動抽出します。
 
 ```powershell
 # 直近 7 日間を分析し output/ に JSON + Markdown サマリーを出力
@@ -157,9 +157,17 @@ dotnet run --project src/CopilotTelemetryAdvisor.Cli -- analyze `
 
 出力ファイル：
 - `output/analysis-<from>_to_<to>.json`（Phase 3 AI 改善提案への入力となる構造化 JSON）
-- `output/summary-<from>_to_<to>.md`（全体 KPI・モデル別集計・失敗ツール上位・抽出セッション一覧）
+- `output/summary-<from>_to_<to>.md`（全体 KPI・モデル別集計・クライアント別集計・失敗ツール上位・抽出セッション一覧）
 
-#### 3. `purge`（保持期間超過レコードの削除・最適化）
+#### 3. `stats`（SQLite DB の稼働統計・容量確認）
+DB / WAL ファイルサイズ、ジャーナルモード、追跡済みファイル数、総セッション／スパン／エラー数、収集期間、全体トークン・加重キャッシュ率、クライアント・上位モデル内訳を確認できます（`--json` で機械可読 JSON 出力にも対応）。
+
+```powershell
+dotnet run --project src/CopilotTelemetryAdvisor.Cli -- stats
+dotnet run --project src/CopilotTelemetryAdvisor.Cli -- stats --json
+```
+
+#### 4. `purge`（保持期間超過レコードの削除・最適化）
 保持日数（既定 90 日）より古いセッション・スパン・ツール呼び出しを削除し、FTS5 インデックスも整合的に更新します。
 
 ```powershell
@@ -170,11 +178,15 @@ dotnet run --project src/CopilotTelemetryAdvisor.Cli -- purge --retention-days 9
 dotnet run --project src/CopilotTelemetryAdvisor.Cli -- purge --retention-days 90 --vacuum
 ```
 
-#### 4. `search`（チャット本文の全文検索：FTS5 trigram）
-SQLite FTS5（`trigram` トークナイザー／2文字以下は `LIKE` 自動フォールバック）でマスク済みチャット本文・エラーメッセージを高速検索できます。
+#### 5. `search`（チャット本文の全文検索：FTS5 trigram）
+SQLite FTS5（`trigram` トークナイザー／2文字以下は `LIKE` 自動フォールバック）でマスク済みチャット本文・エラーメッセージを高速検索できます。`--session` / `--op` / `--from` / `--to` による絞り込みおよび `--json` 出力に対応しています。
 
 ```powershell
 dotnet run --project src/CopilotTelemetryAdvisor.Cli -- search --query "テスト失敗" --limit 20
+
+# セッション・操作種別・期間で絞り込み（JSON 出力）
+dotnet run --project src/CopilotTelemetryAdvisor.Cli -- search `
+  --query "エラー" --op chat --from 2026-11-26 --to 2026-12-03 --json
 ```
 
 ### テスト実行
@@ -185,11 +197,11 @@ dotnet test src/CopilotTelemetryAdvisor.sln
 
 ---
 
-## Phase 3: AI 改善提案ジェネレーター (`advise` サブコマンド)
+## Phase 3: AI 改善提案ジェネレーター (`advise` / `weekly` サブコマンド)
 
-Phase 2 で抽出した構造化 JSON（`output/analysis-*.json`）と、対象リポジトリ配下の `.github/copilot-instructions.md`・`.github/instructions/**/*.instructions.md`・`.github/prompts/**/*.prompt.md`・`**/SKILL.md` を突き合わせ、コンテキストを文字数予算内に自動最適化した上で週次改善レポート（Markdown）を生成します。
+Phase 2 で抽出した構造化 JSON（`output/analysis-*.json`）と、対象リポジトリ配下の `.github/copilot-instructions.md`・`AGENTS.md`・`.github/instructions/**/*.instructions.md`・`.github/agents/**/*.agent.md`・`.github/prompts/**/*.prompt.md`・`**/SKILL.md` を突き合わせ、コンテキストを文字数予算内に自動最適化した上で週次改善レポート（Markdown）を生成します。
 
-LLM 呼び出し口は `Microsoft.Extensions.AI` の `IChatClient`（MIT ライセンス）で抽象化しており、設定で切り替えられます。
+LLM 呼び出し口は `Microsoft.Extensions.AI` の `IChatClient`（MIT ライセンス）で抽象化しており、設定で切り替えられます。また、`Advice.RedactPromptSecrets`（既定 `true`）によりリポジトリ指示書や分析データ内の機密文字列を送信直前に自動マスクし、一時的な HTTP 429 / 5xx / タイムアウトに対しては指数バックオフ＋ジッター（`Retry-After` 考慮）で自動リトライします（`Advice.MaxRetries` / `Advice.RetryBaseDelayMs` / `Advice.RequestTimeoutSeconds` で調整可能）。
 
 ### 1. 接続先設定（`.env` または `appsettings.Local.json`）
 
@@ -212,8 +224,8 @@ LLM 呼び出し口は `Microsoft.Extensions.AI` の `IChatClient`（MIT ライ�
   CTA_AZURE_OPENAI_DEPLOYMENT=gpt-4.1-mini
   ```
 
-- **ローカル CLI 実行（Copilot CLI 等、`appsettings.Local.json` で指定）**:
-  `Advice.Provider = "CopilotCli"` とし、`Advice.CopilotCli.Executable` / `Arguments` を設定します。
+- **ローカル CLI 実行（Copilot CLI 等、`.env` または `appsettings.Local.json` で指定）**:
+  `CTA_LLM_PROVIDER=CopilotCli`（または `Advice.Provider = "CopilotCli"`）とし、`CTA_COPILOT_CLI_EXECUTABLE` / `CTA_COPILOT_CLI_ARGUMENTS` / `CTA_COPILOT_CLI_TIMEOUT_SECONDS`（または `Advice.CopilotCli.*`）を設定します。
 
 ### 2. 事前プロンプト確認（API キー不要のドライラン）
 
@@ -241,6 +253,20 @@ dotnet run --project src/CopilotTelemetryAdvisor.Cli -- advise `
   --out .\output\weekly-advice.md
 ```
 
+### 4. ワンショット週次パイプライン（`weekly` サブコマンド）
+
+`ingest` →（任意で `--purge-expired`）→ `analyze` → `advise` を 1 コマンドで連続実行できます。タスクスケジューラ等での週次定期実行に便利です。
+
+```powershell
+# 直近 7 日間の取り込み・分析・AI 改善提案を一括実行
+dotnet run --project src/CopilotTelemetryAdvisor.Cli -- weekly `
+  --days 7 --repo "C:\path\to\target-repo" --purge-expired
+
+# LLM API を呼ばずにプロンプトプレビュー確認までを一括実行
+dotnet run --project src/CopilotTelemetryAdvisor.Cli -- weekly `
+  --days 7 --repo "C:\path\to\target-repo" --dry-run-prompt
+```
+
 生成されるレポートには以下が含まれます：
 1. エグゼクティブサマリー（根拠メトリクス・セッション ID 付きボトルネック Top 3）
 2. `copilot-instructions.md` / `SKILL.md` への具体的な追記・削除・分割差分案（未整備リポジトリの場合は初回作成テンプレート）
@@ -264,5 +290,5 @@ dotnet run --project src/CopilotTelemetryAdvisor.Cli -- advise `
 ## ロードマップ
 
 - **Phase 1（完了）**: OTel Collector 単一バイナリ導入・Windows サービス化・機密マスキング＆属性除去の疎通検証
-- **Phase 2（完了）**: `.NET 10 LTS` CLI（`ingest` / `analyze` / `purge` / `search`）と SQLite（WAL + FTS5）による蓄積・非効率セッション抽出
-- **Phase 3（完了）**: `advise` サブコマンドによる AI 改善提案レポート生成（`Microsoft.Extensions.AI` `IChatClient` 経由で OpenAI 互換 API / Azure OpenAI / ローカル CLI に対応）
+- **Phase 2（完了）**: `.NET 10 LTS` CLI（`ingest` / `analyze` / `stats` / `purge` / `search`）と SQLite（WAL + FTS5）による蓄積・非効率セッション抽出
+- **Phase 3（完了）**: `advise` / `weekly` サブコマンドによる AI 改善提案レポート生成（`Microsoft.Extensions.AI` `IChatClient` 経由で OpenAI 互換 API / Azure OpenAI / ローカル CLI に対応）

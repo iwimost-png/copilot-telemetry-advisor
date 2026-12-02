@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 using CopilotTelemetryAdvisor.Core.Models;
 using CopilotTelemetryAdvisor.Core.Options;
 using CopilotTelemetryAdvisor.Core.Storage;
@@ -41,13 +42,23 @@ public sealed class SessionAnalyzer
         long totalOutput = 0;
         long totalCacheRead = 0;
         long totalCacheCreate = 0;
+        long totalChatDurationMs = 0;
+        long totalToolDurationMs = 0;
 
         var modelBuckets = new Dictionary<string, ModelAccumulator>(StringComparer.OrdinalIgnoreCase);
+        var clientBuckets = new Dictionary<string, ClientAccumulator>(StringComparer.OrdinalIgnoreCase);
         var toolBuckets = new Dictionary<string, ToolAccumulator>(StringComparer.OrdinalIgnoreCase);
         var evaluatedSessions = new List<InefficientSessionReport>();
 
         foreach (var session in sessions)
         {
+            if (!clientBuckets.TryGetValue(session.SourceClient, out var cAcc))
+            {
+                cAcc = new ClientAccumulator(session.SourceClient);
+                clientBuckets[session.SourceClient] = cAcc;
+            }
+            cAcc.SessionCount++;
+
             // Aggregate chat-span metrics only (invoke_agent spans are excluded by v_chat_spans)
             foreach (var chat in session.ChatSpans)
             {
@@ -56,6 +67,12 @@ public sealed class SessionAnalyzer
                 totalOutput += chat.OutputTokens;
                 totalCacheRead += chat.CacheReadInputTokens;
                 totalCacheCreate += chat.CacheCreationInputTokens;
+                totalChatDurationMs += Math.Max(0, chat.DurationMs);
+
+                cAcc.ChatTurns++;
+                cAcc.InputTokens += chat.InputTokens;
+                cAcc.OutputTokens += chat.OutputTokens;
+                cAcc.CacheReadInputTokens += chat.CacheReadInputTokens;
 
                 if (!modelBuckets.TryGetValue(chat.EffectiveModel, out var acc))
                 {
@@ -69,12 +86,19 @@ public sealed class SessionAnalyzer
                 acc.OutputTokens += chat.OutputTokens;
                 acc.CacheReadInputTokens += chat.CacheReadInputTokens;
                 acc.CacheCreationInputTokens += chat.CacheCreationInputTokens;
+                acc.DurationsMs.Add(Math.Max(0, chat.DurationMs));
             }
 
             foreach (var tc in session.ToolCalls)
             {
                 totalToolCalls++;
-                if (tc.IsError) totalToolErrors++;
+                totalToolDurationMs += Math.Max(0, tc.DurationMs);
+                cAcc.ToolCalls++;
+                if (tc.IsError)
+                {
+                    totalToolErrors++;
+                    cAcc.ToolErrors++;
+                }
 
                 if (!toolBuckets.TryGetValue(tc.ToolName, out var tAcc))
                 {
@@ -102,12 +126,16 @@ public sealed class SessionAnalyzer
             TotalOutputTokens = totalOutput,
             TotalCacheReadInputTokens = totalCacheRead,
             TotalCacheCreationInputTokens = totalCacheCreate,
-            WeightedCacheHitRatePct = MetricsCalculator.ComputeWeightedCacheHitRatePct(totalCacheRead, totalInput)
+            WeightedCacheHitRatePct = MetricsCalculator.ComputeWeightedCacheHitRatePct(totalCacheRead, totalInput),
+            TotalChatDurationMs = totalChatDurationMs,
+            AvgChatLatencyMs = totalChatTurns > 0 ? Math.Round((double)totalChatDurationMs / totalChatTurns, 1) : 0.0,
+            TotalToolDurationMs = totalToolDurationMs
         };
 
         var models = modelBuckets.Values
             .OrderByDescending(m => m.InputTokens)
             .ThenByDescending(m => m.ChatTurns)
+            .ThenBy(m => m.Model, StringComparer.OrdinalIgnoreCase)
             .Select(m => new ModelMetrics
             {
                 Model = m.Model,
@@ -120,7 +148,27 @@ public sealed class SessionAnalyzer
                 CacheCreationInputTokens = m.CacheCreationInputTokens,
                 WeightedCacheHitRatePct = MetricsCalculator.ComputeWeightedCacheHitRatePct(m.CacheReadInputTokens, m.InputTokens),
                 AvgInputTokensPerTurn = m.ChatTurns > 0 ? Math.Round((double)m.InputTokens / m.ChatTurns, 1) : 0.0,
-                AvgOutputTokensPerTurn = m.ChatTurns > 0 ? Math.Round((double)m.OutputTokens / m.ChatTurns, 1) : 0.0
+                AvgOutputTokensPerTurn = m.ChatTurns > 0 ? Math.Round((double)m.OutputTokens / m.ChatTurns, 1) : 0.0,
+                AvgLatencyMs = m.DurationsMs.Count > 0 ? Math.Round(m.DurationsMs.Average(), 1) : 0.0,
+                P95LatencyMs = ComputePercentile(m.DurationsMs, 0.95)
+            })
+            .ToList();
+
+        var clients = clientBuckets.Values
+            .OrderByDescending(c => c.InputTokens)
+            .ThenByDescending(c => c.SessionCount)
+            .ThenBy(c => c.SourceClient, StringComparer.OrdinalIgnoreCase)
+            .Select(c => new ClientMetrics
+            {
+                SourceClient = c.SourceClient,
+                SessionCount = c.SessionCount,
+                ChatTurns = c.ChatTurns,
+                ToolCalls = c.ToolCalls,
+                ToolErrors = c.ToolErrors,
+                InputTokens = c.InputTokens,
+                OutputTokens = c.OutputTokens,
+                CacheReadInputTokens = c.CacheReadInputTokens,
+                WeightedCacheHitRatePct = MetricsCalculator.ComputeWeightedCacheHitRatePct(c.CacheReadInputTokens, c.InputTokens)
             })
             .ToList();
 
@@ -128,6 +176,7 @@ public sealed class SessionAnalyzer
             .Where(t => t.ErrorCount > 0)
             .OrderByDescending(t => t.ErrorCount)
             .ThenByDescending(t => t.TotalCalls)
+            .ThenBy(t => t.ToolName, StringComparer.OrdinalIgnoreCase)
             .Take(15)
             .Select(t => new ToolFailureSummary
             {
@@ -146,14 +195,18 @@ public sealed class SessionAnalyzer
             .ThenByDescending(s => s.TotalInputTokens)
             .ThenByDescending(s => s.ToolErrorCount)
             .ThenByDescending(s => s.StartedAtUtc, StringComparer.Ordinal)
+            .ThenBy(s => s.SessionId, StringComparer.Ordinal)
             .ToList();
 
         int targetCount = 0;
         if (orderedFlagged.Count > 0)
         {
-            var pctCount = (int)Math.Ceiling(sessions.Count * Math.Clamp(_options.TopPercent, 1.0, 100.0) / 100.0);
-            targetCount = Math.Max(_options.MinSelectedSessions, pctCount);
-            targetCount = Math.Min(targetCount, _options.MaxSelectedSessions);
+            var clampedPct = Math.Clamp(_options.TopPercent, 0.01, 100.0);
+            var minSelected = Math.Max(0, _options.MinSelectedSessions);
+            var maxSelected = Math.Max(1, _options.MaxSelectedSessions);
+            var pctCount = (int)Math.Ceiling(sessions.Count * clampedPct / 100.0);
+            targetCount = Math.Max(minSelected, pctCount);
+            targetCount = Math.Min(targetCount, maxSelected);
             targetCount = Math.Min(targetCount, orderedFlagged.Count);
         }
 
@@ -166,6 +219,7 @@ public sealed class SessionAnalyzer
             ToUtc = TelemetryRepository.FormatUtc(toUtc),
             Overall = overall,
             Models = models,
+            Clients = clients,
             TopFailedTools = topFailedTools,
             Selection = new SelectionSummary
             {
@@ -185,6 +239,8 @@ public sealed class SessionAnalyzer
         long sessInput = 0;
         long sessOutput = 0;
         long sessCacheRead = 0;
+        long sessCacheCreate = 0;
+        long sessDurationMs = 0;
         long maxSingleTurnInput = 0;
 
         var modelCounts = new Dictionary<string, (int Count, long Input)>(StringComparer.OrdinalIgnoreCase);
@@ -194,6 +250,8 @@ public sealed class SessionAnalyzer
             sessInput += c.InputTokens;
             sessOutput += c.OutputTokens;
             sessCacheRead += c.CacheReadInputTokens;
+            sessCacheCreate += c.CacheCreationInputTokens;
+            sessDurationMs += Math.Max(0, c.DurationMs);
             if (c.InputTokens > maxSingleTurnInput) maxSingleTurnInput = c.InputTokens;
 
             modelCounts.TryGetValue(c.EffectiveModel, out var mc);
@@ -201,7 +259,11 @@ public sealed class SessionAnalyzer
         }
 
         var primaryModel = modelCounts.Count > 0
-            ? modelCounts.OrderByDescending(kv => kv.Value.Count).ThenByDescending(kv => kv.Value.Input).First().Key
+            ? modelCounts
+                .OrderByDescending(kv => kv.Value.Count)
+                .ThenByDescending(kv => kv.Value.Input)
+                .ThenBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase)
+                .First().Key
             : "unknown";
         var primaryModelTier = MetricsCalculator.ResolveModelTier(primaryModel, _options.ModelTiers);
         var weightedCachePct = MetricsCalculator.ComputeWeightedCacheHitRatePct(sessCacheRead, sessInput);
@@ -250,17 +312,20 @@ public sealed class SessionAnalyzer
 
         var triggered = new List<TriggeredRule>();
 
-        // Rule 1: Wandering / rework session (chat turn count exceeds threshold)
+        // Rule 1: Wandering / rework session (chat turn count reaches or exceeds threshold)
         if (chatTurns >= thresholds.MaxChatTurns)
         {
             int excess = chatTurns - thresholds.MaxChatTurns;
             int score = Math.Min(45, 25 + excess * 3);
+            var thresholdDesc = excess > 0
+                ? $"閾値 {thresholds.MaxChatTurns} 回超過"
+                : $"閾値 {thresholds.MaxChatTurns} 回に到達";
             triggered.Add(new TriggeredRule
             {
                 RuleId = "R1_HIGH_TURN_COUNT",
                 Category = "迷走・手戻りセッション",
                 Score = score,
-                Reason = $"1セッション内の chat ターン数が {chatTurns} 回（閾値 {thresholds.MaxChatTurns} 回超過）"
+                Reason = $"1セッション内の chat ターン数が {chatTurns} 回（{thresholdDesc}）"
             });
         }
 
@@ -311,17 +376,20 @@ public sealed class SessionAnalyzer
             if (highSessionInput)
             {
                 score += 20;
-                reasons.Add($"セッション総入力トークン {sessInput:N0}（閾値 {thresholds.HighSessionInputTokens:N0}）");
+                reasons.Add(string.Create(CultureInfo.InvariantCulture,
+                    $"セッション総入力トークン {sessInput:N0}（閾値 {thresholds.HighSessionInputTokens:N0}）"));
             }
             if (highSingleTurnInput)
             {
                 score += 15;
-                reasons.Add($"単一ターン最大入力 {maxSingleTurnInput:N0}（閾値 {thresholds.HighSingleTurnInputTokens:N0}）");
+                reasons.Add(string.Create(CultureInfo.InvariantCulture,
+                    $"単一ターン最大入力 {maxSingleTurnInput:N0}（閾値 {thresholds.HighSingleTurnInputTokens:N0}）"));
             }
             if (lowCacheEfficiency)
             {
                 score += weightedCachePct < thresholds.MinCacheHitRatePct / 2.0 ? 20 : 12;
-                reasons.Add($"加重キャッシュヒット率 {weightedCachePct:F1}%（閾値 {thresholds.MinCacheHitRatePct:F1}% 未満）");
+                reasons.Add(string.Create(CultureInfo.InvariantCulture,
+                    $"加重キャッシュヒット率 {weightedCachePct:F1}%（閾値 {thresholds.MinCacheHitRatePct:F1}% 未満）"));
             }
 
             triggered.Add(new TriggeredRule
@@ -349,7 +417,8 @@ public sealed class SessionAnalyzer
                 RuleId = "R4_OVERPROVISIONED_MODEL",
                 Category = "モデル過剰選択",
                 Score = score,
-                Reason = $"高単価モデル '{primaryModel}' を軽量タスクで使用（chat={chatTurns}ターン, tool={toolCallCount}回, 出力={sessOutput:N0} tokens）"
+                Reason = string.Create(CultureInfo.InvariantCulture,
+                    $"高単価モデル '{primaryModel}' を軽量タスクで使用（chat={chatTurns}ターン, tool={toolCallCount}回, 出力={sessOutput:N0} tokens）")
             });
         }
 
@@ -388,8 +457,10 @@ public sealed class SessionAnalyzer
             TotalInputTokens = sessInput,
             TotalOutputTokens = sessOutput,
             TotalCacheReadInputTokens = sessCacheRead,
+            TotalCacheCreationInputTokens = sessCacheCreate,
             MaxSingleTurnInputTokens = maxSingleTurnInput,
             WeightedCacheHitRatePct = weightedCachePct,
+            TotalDurationMs = sessDurationMs,
             TriggeredRules = triggered,
             FailedTools = failedTools,
             TurnExcerpts = excerpts
@@ -409,17 +480,32 @@ public sealed class SessionAnalyzer
         }
         else
         {
-            // Always pick first turn, peak input token turn, lowest cache hit turn, and last turn
+            // Priority order respecting cap: first turn, last turn, peak input token turn, lowest cache hit turn
             chosenIndices.Add(0);
-            chosenIndices.Add(chatSpans.Count - 1);
 
-            int peakInputIdx = 0;
-            for (int i = 1; i < chatSpans.Count; i++)
+            if (chosenIndices.Count < cap)
+                chosenIndices.Add(chatSpans.Count - 1);
+
+            if (chosenIndices.Count < cap)
             {
-                if (chatSpans[i].InputTokens > chatSpans[peakInputIdx].InputTokens)
-                    peakInputIdx = i;
+                int peakInputIdx = 0;
+                for (int i = 1; i < chatSpans.Count; i++)
+                {
+                    if (chatSpans[i].InputTokens > chatSpans[peakInputIdx].InputTokens)
+                        peakInputIdx = i;
+                }
+                chosenIndices.Add(peakInputIdx);
             }
-            chosenIndices.Add(peakInputIdx);
+
+            if (chosenIndices.Count < cap)
+            {
+                // Prefer turns after turn 0 (when prompt caching should already be warmed up) to spotlight cache drops
+                int lowestCacheIdx = FindLowestCacheHitTurnIndex(chatSpans, startIndex: 1);
+                if (lowestCacheIdx < 0)
+                    lowestCacheIdx = FindLowestCacheHitTurnIndex(chatSpans, startIndex: 0);
+                if (lowestCacheIdx >= 0)
+                    chosenIndices.Add(lowestCacheIdx);
+            }
 
             // Fill remaining slots evenly across the middle of the session
             double step = (double)(chatSpans.Count - 1) / Math.Max(1, cap - 1);
@@ -442,18 +528,238 @@ public sealed class SessionAnalyzer
                     InputTokens = c.InputTokens,
                     OutputTokens = c.OutputTokens,
                     CacheReadInputTokens = c.CacheReadInputTokens,
-                    InputExcerpt = TruncateCompact(c.InputMessages, _options.TurnExcerptMaxChars),
-                    OutputExcerpt = TruncateCompact(c.OutputMessages, _options.TurnExcerptMaxChars)
+                    InputExcerpt = ExtractReadableTurnExcerpt(c.InputMessages, _options.TurnExcerptMaxChars, isInput: true),
+                    OutputExcerpt = ExtractReadableTurnExcerpt(c.OutputMessages, _options.TurnExcerptMaxChars, isInput: false)
                 };
             })
             .ToList();
+    }
+
+    /// <summary>
+    /// Extracts readable user/assistant text from OTel GenAI JSON message arrays so boilerplate system prompts
+    /// do not crowd out the actual user intent in turn excerpts. Falls back to raw text for non-JSON payloads.
+    /// </summary>
+    internal static string? ExtractReadableTurnExcerpt(string? raw, int maxChars, bool isInput)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+
+        var trimmed = raw.Trim();
+        if (trimmed.StartsWith('[') || trimmed.StartsWith('{'))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(trimmed);
+                var extracted = ExtractTextFromGenAiMessages(doc.RootElement, isInput);
+                if (!string.IsNullOrWhiteSpace(extracted))
+                {
+                    return TruncateCompact(extracted, maxChars);
+                }
+            }
+            catch (JsonException)
+            {
+                // Not valid JSON (e.g. truncated or plain text starting with '['); fall back cleanly
+            }
+        }
+
+        return TruncateCompact(raw, maxChars);
+    }
+
+    private static string? ExtractTextFromGenAiMessages(JsonElement root, bool isInput)
+    {
+        var messages = new List<(string Role, string Text)>();
+
+        if (root.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in root.EnumerateArray())
+            {
+                CollectMessage(item, messages);
+            }
+        }
+        else if (root.ValueKind == JsonValueKind.Object)
+        {
+            CollectMessage(root, messages);
+        }
+
+        if (messages.Count == 0)
+            return null;
+
+        if (isInput)
+        {
+            // Prefer the most recent user message (skipping huge boilerplate system prompts)
+            for (int i = messages.Count - 1; i >= 0; i--)
+            {
+                if (messages[i].Role.Equals("user", StringComparison.OrdinalIgnoreCase))
+                    return messages[i].Text;
+            }
+
+            // Otherwise prefer the last non-system message
+            for (int i = messages.Count - 1; i >= 0; i--)
+            {
+                if (!messages[i].Role.Equals("system", StringComparison.OrdinalIgnoreCase))
+                    return messages[i].Text;
+            }
+
+            return messages[0].Text;
+        }
+        else
+        {
+            var assistantTexts = messages
+                .Where(m => m.Role.Equals("assistant", StringComparison.OrdinalIgnoreCase) || string.IsNullOrEmpty(m.Role))
+                .Select(m => m.Text)
+                .ToList();
+
+            if (assistantTexts.Count > 0)
+                return string.Join(" ", assistantTexts);
+
+            return messages[^1].Text;
+        }
+    }
+
+    private static void CollectMessage(JsonElement item, List<(string Role, string Text)> target)
+    {
+        if (item.ValueKind != JsonValueKind.Object) return;
+
+        // Support choice wrapper objects: {"message": {"role":"assistant", "content":"..."}}
+        if (item.TryGetProperty("message", out var nestedMsg) && nestedMsg.ValueKind == JsonValueKind.Object)
+        {
+            CollectMessage(nestedMsg, target);
+            return;
+        }
+
+        string role = item.TryGetProperty("role", out var roleEl) && roleEl.ValueKind == JsonValueKind.String
+            ? roleEl.GetString() ?? string.Empty
+            : string.Empty;
+
+        var parts = new List<string>();
+
+        if (item.TryGetProperty("content", out var contentEl))
+        {
+            CollectContentElement(contentEl, parts);
+        }
+
+        if (item.TryGetProperty("parts", out var partsEl) && partsEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var part in partsEl.EnumerateArray())
+            {
+                if (part.ValueKind != JsonValueKind.Object) continue;
+                var partType = part.TryGetProperty("type", out var pt) && pt.ValueKind == JsonValueKind.String
+                    ? pt.GetString()
+                    : null;
+
+                if (string.Equals(partType, "tool_call", StringComparison.OrdinalIgnoreCase))
+                {
+                    var toolName = part.TryGetProperty("name", out var tn) && tn.ValueKind == JsonValueKind.String
+                        ? tn.GetString()
+                        : null;
+                    if (!string.IsNullOrWhiteSpace(toolName))
+                        parts.Add($"[tool_call: {toolName}]");
+                    continue;
+                }
+
+                if (part.TryGetProperty("content", out var pc))
+                    CollectContentElement(pc, parts);
+                else if (part.TryGetProperty("text", out var ptext))
+                    CollectContentElement(ptext, parts);
+            }
+        }
+
+        if (item.TryGetProperty("tool_calls", out var toolCallsEl) && toolCallsEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var tc in toolCallsEl.EnumerateArray())
+            {
+                if (tc.ValueKind != JsonValueKind.Object) continue;
+                string? name = null;
+                if (tc.TryGetProperty("function", out var fn) && fn.ValueKind == JsonValueKind.Object &&
+                    fn.TryGetProperty("name", out var fnName) && fnName.ValueKind == JsonValueKind.String)
+                {
+                    name = fnName.GetString();
+                }
+                else if (tc.TryGetProperty("name", out var tcName) && tcName.ValueKind == JsonValueKind.String)
+                {
+                    name = tcName.GetString();
+                }
+
+                if (!string.IsNullOrWhiteSpace(name))
+                    parts.Add($"[tool_call: {name}]");
+            }
+        }
+
+        var combined = string.Join(" ", parts.Where(p => !string.IsNullOrWhiteSpace(p))).Trim();
+        if (!string.IsNullOrWhiteSpace(combined))
+        {
+            target.Add((role, combined));
+        }
+    }
+
+    private static void CollectContentElement(JsonElement el, List<string> target)
+    {
+        if (el.ValueKind == JsonValueKind.String)
+        {
+            var s = el.GetString();
+            if (!string.IsNullOrWhiteSpace(s)) target.Add(s);
+        }
+        else if (el.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var child in el.EnumerateArray())
+            {
+                if (child.ValueKind == JsonValueKind.String)
+                {
+                    var s = child.GetString();
+                    if (!string.IsNullOrWhiteSpace(s)) target.Add(s);
+                }
+                else if (child.ValueKind == JsonValueKind.Object)
+                {
+                    if (child.TryGetProperty("text", out var t) && t.ValueKind == JsonValueKind.String)
+                    {
+                        var s = t.GetString();
+                        if (!string.IsNullOrWhiteSpace(s)) target.Add(s);
+                    }
+                    else if (child.TryGetProperty("content", out var c) && c.ValueKind == JsonValueKind.String)
+                    {
+                        var s = c.GetString();
+                        if (!string.IsNullOrWhiteSpace(s)) target.Add(s);
+                    }
+                }
+            }
+        }
+    }
+
+    private static int FindLowestCacheHitTurnIndex(IReadOnlyList<ChatSpanRecord> chatSpans, int startIndex)
+    {
+        int bestIdx = -1;
+        double lowestRate = double.MaxValue;
+        long bestInputTokens = -1;
+
+        for (int i = startIndex; i < chatSpans.Count; i++)
+        {
+            var span = chatSpans[i];
+            if (span.InputTokens <= 0) continue;
+
+            double rate = (double)span.CacheReadInputTokens / span.InputTokens;
+            if (bestIdx < 0 || rate < lowestRate || (Math.Abs(rate - lowestRate) < 1e-9 && span.InputTokens > bestInputTokens))
+            {
+                bestIdx = i;
+                lowestRate = rate;
+                bestInputTokens = span.InputTokens;
+            }
+        }
+
+        return bestIdx;
+    }
+
+    private static long ComputePercentile(List<long> values, double percentile)
+    {
+        if (values.Count == 0) return 0;
+        var sorted = values.OrderBy(v => v).ToList();
+        int idx = Math.Clamp((int)Math.Ceiling(percentile * sorted.Count) - 1, 0, sorted.Count - 1);
+        return sorted[idx];
     }
 
     private static string? TruncateCompact(string? text, int maxChars)
     {
         if (string.IsNullOrWhiteSpace(text)) return null;
         var singleLine = text.Replace('\r', ' ').Replace('\n', ' ').Trim();
-        return singleLine.Length <= maxChars ? singleLine : singleLine[..maxChars] + "...";
+        return TextSafety.Truncate(singleLine, maxChars, "...");
     }
 
     private sealed class ModelAccumulator(string model)
@@ -465,6 +771,19 @@ public sealed class SessionAnalyzer
         public long OutputTokens { get; set; }
         public long CacheReadInputTokens { get; set; }
         public long CacheCreationInputTokens { get; set; }
+        public List<long> DurationsMs { get; } = [];
+    }
+
+    private sealed class ClientAccumulator(string sourceClient)
+    {
+        public string SourceClient { get; } = sourceClient;
+        public int SessionCount { get; set; }
+        public int ChatTurns { get; set; }
+        public int ToolCalls { get; set; }
+        public int ToolErrors { get; set; }
+        public long InputTokens { get; set; }
+        public long OutputTokens { get; set; }
+        public long CacheReadInputTokens { get; set; }
     }
 
     private sealed class ToolAccumulator(string toolName)

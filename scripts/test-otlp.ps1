@@ -84,7 +84,7 @@ function Read-LinesShared {
         $Path,
         [System.IO.FileMode]::Open,
         [System.IO.FileAccess]::Read,
-        [System.IO.FileShare]::ReadWrite
+        ([System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete)
     )
     try {
         $reader = [System.IO.StreamReader]::new($fs, [System.Text.Encoding]::UTF8)
@@ -130,16 +130,19 @@ $dummyFinePat    = "github_pat_11DUMMY000000000000000_ABCDEFGHIJKLMNOPQRSTUVWXYZ
 $dummyOpenAiKey  = "sk-proj-DummyOpenAiKey1234567890abcdef1234"
 $dummyBearerJwt  = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.dummyPayloadForTest.dummySignature123"
 $dummyAwsKey     = "AKIAIOSFODNN7DUMMY99"
-$dummyPassword   = "SuperSecretDummyPass123!"
-$dummyEventGhp   = "ghp_EventLevelDummyToken9876543210fedcba"
-$dummyStatusKey  = "sk-ant-api03-DummyStatusErrorKey1234567890abcd"
-$benignControl   = "task-implementation-guide-v2"
-$japaneseSample  = ([char]0x65E5).ToString() + ([char]0x672C).ToString() + ([char]0x8A9E).ToString() + ([char]0x30C6).ToString() + ([char]0x30B9).ToString() + ([char]0x30C8).ToString()
+$dummyPassword       = "SuperSecretDummyPass123!"
+$dummyQuotedPassword = "QuotedDummySecret456!"
+$dummyUrlPassword    = "UrlDummySecret789!"
+$dummyStatusPassword = "StatusMsgDummyPass999!"
+$dummyEventGhp       = "ghp_EventLevelDummyToken9876543210fedcba"
+$dummyStatusKey      = "sk-ant-api03-DummyStatusErrorKey1234567890abcd"
+$benignControl       = "task-implementation-guide-v2"
+$japaneseSample      = ([char]0x65E5).ToString() + ([char]0x672C).ToString() + ([char]0x8A9E).ToString() + ([char]0x30C6).ToString() + ([char]0x30B9).ToString() + ([char]0x30C8).ToString()
 
 $chatPromptPayload = ConvertTo-Json -InputObject @(
     @{
         role = "user"
-        content = "Check auth ($japaneseSample) for $benignControl with $dummyGhp, $dummyFinePat, $dummyOpenAiKey, Authorization: Bearer $dummyBearerJwt, AWS=$dummyAwsKey, Password=$dummyPassword"
+        content = "Check auth ($japaneseSample) for $benignControl with $dummyGhp, $dummyFinePat, $dummyOpenAiKey, Authorization: Bearer $dummyBearerJwt, AWS=$dummyAwsKey, Password=$dummyPassword, ApiKey=`"$dummyQuotedPassword`", postgres://appuser:${dummyUrlPassword}@db.local:5432/app"
     }
 ) -Compress
 
@@ -234,7 +237,7 @@ $otlpPayload = @{
                             )
                             status = @{
                                 code = 2
-                                message = "Command failed while using key $dummyStatusKey"
+                                message = "Command failed while using key $dummyStatusKey and Password=$dummyStatusPassword"
                             }
                         }
                     )
@@ -266,16 +269,34 @@ try {
 # Wait for batch + file exporter flush
 Write-Host "[Wait] Waiting up to ${WaitSeconds}s for traceId to appear in $ResolvedOutputPath ..."
 $matchedLines = New-Object System.Collections.Generic.List[string]
+$spans = @()
 $deadline = (Get-Date).AddSeconds($WaitSeconds)
 
 while ((Get-Date) -lt $deadline) {
+    $matchedLines.Clear()
+    $candidateSpans = @()
     $allLines = Read-LinesShared -Path $ResolvedOutputPath
     foreach ($line in $allLines) {
         if ($line.IndexOf($traceId, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
             $matchedLines.Add($line)
+            try {
+                $parsedLine = $line | ConvertFrom-Json
+                foreach ($rs in $parsedLine.resourceSpans) {
+                    foreach ($ss in $rs.scopeSpans) {
+                        foreach ($sp in $ss.spans) {
+                            if ($sp.traceId -ieq $traceId) {
+                                $candidateSpans += $sp
+                            }
+                        }
+                    }
+                }
+            } catch {
+                # Ignore partial line during flush; retry on next poll
+            }
         }
     }
-    if ($matchedLines.Count -gt 0) {
+    $spans = $candidateSpans
+    if ($spans.Count -ge 3) {
         break
     }
     Start-Sleep -Milliseconds 500
@@ -309,8 +330,11 @@ if ($matchedLines.Count -gt 0) {
         @{ Name = "Bearer JWT token"; Value = $dummyBearerJwt }
         @{ Name = "AWS Access Key ID (AKIA...)"; Value = $dummyAwsKey }
         @{ Name = "Connection string password"; Value = $dummyPassword }
+        @{ Name = "Quoted secret value (ApiKey=...)"; Value = $dummyQuotedPassword }
+        @{ Name = "URL credential password"; Value = $dummyUrlPassword }
         @{ Name = "SpanEvent secret (ghp_)"; Value = $dummyEventGhp }
         @{ Name = "Span status.message secret (sk-ant-)"; Value = $dummyStatusKey }
+        @{ Name = "Span status.message password"; Value = $dummyStatusPassword }
     )
 
     foreach ($secret in $forbiddenSecrets) {
@@ -319,24 +343,29 @@ if ($matchedLines.Count -gt 0) {
     }
 
     # 2. [REDACTED] present in attributes, events, and status message
-    $parsed = $matchedLines[$matchedLines.Count - 1] | ConvertFrom-Json
-    $spans = @()
-    foreach ($rs in $parsed.resourceSpans) {
-        foreach ($ss in $rs.scopeSpans) {
-            foreach ($sp in $ss.spans) {
-                $spans += $sp
-            }
-        }
-    }
-
     Assert-Condition ($spans.Count -eq 3) "All 3 spans (invoke_agent, chat, execute_tool) captured"
 
     $chatSpan = $spans | Where-Object { $_.spanId -eq $chatSpanId } | Select-Object -First 1
     $toolSpan = $spans | Where-Object { $_.spanId -eq $toolSpanId } | Select-Object -First 1
 
-    $chatInputAttr = ($chatSpan.attributes | Where-Object { $_.key -eq "gen_ai.input.messages" } | Select-Object -First 1).value.stringValue
-    $eventPromptAttr = ($chatSpan.events[0].attributes | Where-Object { $_.key -eq "gen_ai.prompt" } | Select-Object -First 1).value.stringValue
-    $toolStatusMsg = $toolSpan.status.message
+    function Get-AttrStringOrInt {
+        param($Attributes, [string]$Key, [string]$PropName)
+        if ($null -eq $Attributes) { return $null }
+        $attr = $Attributes | Where-Object { $_.key -eq $Key } | Select-Object -First 1
+        if ($null -eq $attr -or $null -eq $attr.value) { return $null }
+        if ($attr.value.PSObject.Properties.Name -contains $PropName) {
+            return $attr.value.$PropName
+        }
+        return $null
+    }
+
+    $chatInputAttr = if ($null -ne $chatSpan) { Get-AttrStringOrInt $chatSpan.attributes "gen_ai.input.messages" "stringValue" } else { $null }
+    $eventPromptAttr = if ($null -ne $chatSpan -and $chatSpan.PSObject.Properties.Name -contains "events" -and $null -ne $chatSpan.events -and $chatSpan.events.Count -gt 0) {
+        Get-AttrStringOrInt $chatSpan.events[0].attributes "gen_ai.prompt" "stringValue"
+    } else {
+        $null
+    }
+    $toolStatusMsg = if ($null -ne $toolSpan -and $null -ne $toolSpan.status -and $toolSpan.status.PSObject.Properties.Name -contains "message") { $toolSpan.status.message } else { $null }
 
     Assert-Condition ($null -ne $chatInputAttr -and $chatInputAttr.Contains("[REDACTED]")) "Span attribute contains [REDACTED]"
     Assert-Condition ($null -ne $eventPromptAttr -and $eventPromptAttr.Contains("[REDACTED]")) "SpanEvent attribute contains [REDACTED]"
@@ -350,9 +379,9 @@ if ($matchedLines.Count -gt 0) {
     Assert-Condition ($null -ne $chatInputAttr -and $chatInputAttr.Contains($japaneseSample)) "Japanese UTF-8 content preserved cleanly"
 
     # 5. Token usage metrics preserved for Phase 2 aggregation
-    $inputTok = ($chatSpan.attributes | Where-Object { $_.key -eq "gen_ai.usage.input_tokens" } | Select-Object -First 1).value.intValue
-    $cacheReadTok = ($chatSpan.attributes | Where-Object { $_.key -eq "gen_ai.usage.cache_read.input_tokens" } | Select-Object -First 1).value.intValue
-    $opName = ($chatSpan.attributes | Where-Object { $_.key -eq "gen_ai.operation.name" } | Select-Object -First 1).value.stringValue
+    $inputTok = if ($null -ne $chatSpan) { Get-AttrStringOrInt $chatSpan.attributes "gen_ai.usage.input_tokens" "intValue" } else { $null }
+    $cacheReadTok = if ($null -ne $chatSpan) { Get-AttrStringOrInt $chatSpan.attributes "gen_ai.usage.cache_read.input_tokens" "intValue" } else { $null }
+    $opName = if ($null -ne $chatSpan) { Get-AttrStringOrInt $chatSpan.attributes "gen_ai.operation.name" "stringValue" } else { $null }
 
     Assert-Condition ($opName -eq "chat" -and "$inputTok" -eq "12000" -and "$cacheReadTok" -eq "9600") "Chat span metrics preserved (operation=chat, input=12000, cache_read=9600)"
 }

@@ -49,22 +49,43 @@ public sealed class ProcessChatClient : IChatClient
         if (!process.Start())
             throw new InvalidOperationException($"Failed to start CLI process '{_options.Executable}'.");
 
+        int timeoutSeconds = Math.Max(1, _options.TimeoutSeconds);
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeoutCts.CancelAfter(TimeSpan.FromSeconds(Math.Max(10, _options.TimeoutSeconds)));
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
 
         var stdoutTask = process.StandardOutput.ReadToEndAsync(timeoutCts.Token);
         var stderrTask = process.StandardError.ReadToEndAsync(timeoutCts.Token);
 
-        await process.StandardInput.WriteAsync(promptText.AsMemory(), timeoutCts.Token);
-        process.StandardInput.Close();
-
         try
         {
+            try
+            {
+                await process.StandardInput.WriteAsync(promptText.AsMemory(), timeoutCts.Token);
+                await process.StandardInput.FlushAsync(timeoutCts.Token);
+            }
+            catch (IOException)
+            {
+                // Child process may have exited early with an error before consuming stdin;
+                // continue to WaitForExitAsync so we can report the real exit code and stderr.
+            }
+            finally
+            {
+                try { process.StandardInput.Close(); } catch { }
+            }
+
             await process.WaitForExitAsync(timeoutCts.Token);
         }
         catch (OperationCanceledException)
         {
             try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch { }
+            await ObserveQuietlyAsync(stdoutTask);
+            await ObserveQuietlyAsync(stderrTask);
+
+            if (!cancellationToken.IsCancellationRequested)
+            {
+                throw new TimeoutException(
+                    $"CLI process '{_options.Executable}' timed out after {timeoutSeconds}s.");
+            }
             throw;
         }
 
@@ -81,6 +102,11 @@ public sealed class ProcessChatClient : IChatClient
         {
             ModelId = _options.Executable
         };
+    }
+
+    private static async Task ObserveQuietlyAsync(Task task)
+    {
+        try { await task; } catch { }
     }
 
     public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(

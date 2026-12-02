@@ -238,4 +238,239 @@ public sealed class IngestAndStorageTests : IDisposable
         checkCmd.CommandText = "INSERT INTO spans_fts(spans_fts) VALUES('integrity-check');";
         await checkCmd.ExecuteNonQueryAsync();
     }
+
+    [Fact]
+    public async Task Ingest_HandlesUtf8Bom_LeadingBlanks_NonObjectJson_ExtremeTimestamps_NegativeTokens_AndResourceSession()
+    {
+        var repo = new TelemetryRepository(_dbPath);
+        var ingest = new JsonlIngestService(repo, new Core.Options.IngestOptions { BatchCommitSize = 2 });
+        var now = DateTimeOffset.UtcNow;
+        var startNs = (now.AddMinutes(-5).ToUniversalTime() - DateTimeOffset.UnixEpoch).Ticks * 100L;
+        var endNs = startNs + 500_000_000L;
+
+        // OTLP line with:
+        // - unknown_service in resource + scope name fallback -> copilot-cli
+        // - session.id on resource attributes (not span attributes)
+        // - mixed-case operation name "Chat"
+        // - negative sentinel cache_read token (-1)
+        // - OTLP arrayValue for finish_reasons
+        var customLine = JsonSerializer.Serialize(new
+        {
+            resourceSpans = new[]
+            {
+                new
+                {
+                    resource = new
+                    {
+                        attributes = new object[]
+                        {
+                            new { key = "service.name", value = new { stringValue = "unknown_service:node" } },
+                            new { key = "session.id", value = new { stringValue = "sess-resource-level" } }
+                        }
+                    },
+                    scopeSpans = new[]
+                    {
+                        new
+                        {
+                            scope = new { name = "github.copilot.cli" },
+                            spans = new object[]
+                            {
+                                new
+                                {
+                                    traceId = "trace-res-1",
+                                    spanId = "span-res-1",
+                                    name = "chat",
+                                    startTimeUnixNano = startNs.ToString(),
+                                    endTimeUnixNano = endNs.ToString(),
+                                    attributes = new object[]
+                                    {
+                                        new { key = "gen_ai.operation.name", value = new { stringValue = " Chat " } },
+                                        new { key = "gen_ai.request.model", value = new { stringValue = "gpt-4.1" } },
+                                        new { key = "gen_ai.usage.input_tokens", value = new { intValue = "1200" } },
+                                        new { key = "gen_ai.usage.output_tokens", value = new { intValue = "100" } },
+                                        new { key = "gen_ai.usage.cache_read.input_tokens", value = new { intValue = "-1" } },
+                                        new
+                                        {
+                                            key = "gen_ai.response.finish_reasons",
+                                            value = new
+                                            {
+                                                arrayValue = new
+                                                {
+                                                    values = new object[] { new { stringValue = "stop" } }
+                                                }
+                                            }
+                                        },
+                                        new { key = "gen_ai.input.messages", value = new { stringValue = "BOM付きファイル検証" } }
+                                    },
+                                    status = new { code = 1 }
+                                },
+                                new
+                                {
+                                    traceId = "trace-res-1",
+                                    spanId = "span-res-2",
+                                    name = "chat-overflow-ts",
+                                    startTimeUnixNano = long.MaxValue.ToString(),
+                                    endTimeUnixNano = long.MaxValue.ToString(),
+                                    attributes = new object[]
+                                    {
+                                        new { key = "gen_ai.operation.name", value = new { stringValue = "chat" } },
+                                        new { key = "gen_ai.request.model", value = new { stringValue = "gpt-4.1" } },
+                                        new { key = "gen_ai.usage.input_tokens", value = new { intValue = "300" } },
+                                        new { key = "gen_ai.usage.output_tokens", value = new { intValue = "50" } }
+                                    },
+                                    status = new { code = 1 }
+                                },
+                                new
+                                {
+                                    traceId = "trace-res-1",
+                                    spanId = "span-res-3",
+                                    name = "chat-third",
+                                    startTimeUnixNano = (startNs + 1_000_000_000L).ToString(),
+                                    endTimeUnixNano = (endNs + 1_000_000_000L).ToString(),
+                                    attributes = new object[]
+                                    {
+                                        new { key = "gen_ai.operation.name", value = new { stringValue = "chat" } },
+                                        new { key = "gen_ai.request.model", value = new { stringValue = "gpt-4.1" } },
+                                        new { key = "gen_ai.usage.input_tokens", value = new { intValue = "500" } },
+                                        new { key = "gen_ai.usage.output_tokens", value = new { intValue = "50" } }
+                                    },
+                                    status = new { code = 1 }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        });
+
+        // Write File 1 with UTF-8 BOM, leading blank line, non-object JSON lines ("null", "[]"), and valid line
+        var file1 = Path.Combine(_rawDir, "bom-and-blanks.jsonl");
+        await File.WriteAllTextAsync(
+            file1,
+            "\n" + customLine + "\nnull\n[]\n123\n",
+            new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+
+        // Write File 2 ALSO starting with a blank line to ensure first-line hashes do NOT collide
+        var lineFile2 = TestOtlpFactory.BuildOtlpLine(
+            TestOtlpFactory.MakeSpan("trace-f2", "span-f2", null, "sess-resource-level", "chat", "chat", now.AddMinutes(-2),
+                model: "gpt-4.1", inputTokens: 400, outputTokens: 20, cacheReadTokens: 200));
+        var file2 = Path.Combine(_rawDir, "second-with-blank.jsonl");
+        await File.WriteAllTextAsync(file2, "\n" + lineFile2 + "\n", new UTF8Encoding(false));
+
+        var summary = await ingest.IngestDirectoryAsync(_rawDir);
+        Assert.Equal(4, summary.SpansInserted);
+        Assert.Equal(3, summary.MalformedLines); // null, [], 123
+        Assert.Equal(1, summary.SessionsUpdated); // distinct across batches and files!
+
+        await using var conn = await repo.OpenConnectionAsync();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT source_client, chat_turns, total_input_tokens, total_cache_read_tokens FROM sessions WHERE session_id = 'sess-resource-level';";
+        await using var reader = await cmd.ExecuteReaderAsync();
+        Assert.True(await reader.ReadAsync());
+        Assert.Equal("copilot-cli", reader.GetString(0));
+        Assert.Equal(4, reader.GetInt32(1));
+        Assert.Equal(2400, reader.GetInt64(2));
+        Assert.Equal(200, reader.GetInt64(3)); // -1 sentinel ignored, not subtracted!
+
+        using var frCmd = conn.CreateCommand();
+        frCmd.CommandText = "SELECT finish_reasons FROM spans WHERE span_id = 'span-res-1';";
+        var finishReasons = (string?)await frCmd.ExecuteScalarAsync();
+        Assert.Equal("[\"stop\"]", finishReasons);
+    }
+
+    [Fact]
+    public async Task Purge_RecomputesSurvivingStraddlingSession_AndDeletesEmptyStraddlingSession()
+    {
+        var repo = new TelemetryRepository(_dbPath);
+        var ingest = new JsonlIngestService(repo);
+        var now = DateTimeOffset.UtcNow;
+        var cutoff = now.AddDays(-90);
+
+        // Session A straddles cutoff: old chat + old tool error, plus recent chat + recent ok tool
+        var lineA = TestOtlpFactory.BuildOtlpLine(
+            TestOtlpFactory.MakeSpan("trA", "spA1", null, "sess-straddle-keep", "chat", "chat", now.AddDays(-100),
+                model: "claude-opus-4", inputTokens: 50_000, outputTokens: 500, cacheReadTokens: 1_000, inputMessages: "古いターンデータ"),
+            TestOtlpFactory.MakeSpan("trA", "spAT1", "spA1", "sess-straddle-keep", "execute_tool", "execute_tool", now.AddDays(-100).AddSeconds(1),
+                toolName: "run_in_terminal", isError: true, statusMessage: "old error"),
+            TestOtlpFactory.MakeSpan("trA", "spA2", null, "sess-straddle-keep", "chat", "chat", now.AddDays(-2),
+                model: "gpt-4.1-mini", inputTokens: 10_000, outputTokens: 200, cacheReadTokens: 8_000, inputMessages: "新しいターンデータ"),
+            TestOtlpFactory.MakeSpan("trA", "spAT2", "spA2", "sess-straddle-keep", "execute_tool", "execute_tool", now.AddDays(-2).AddSeconds(1),
+                toolName: "read_file", isError: false));
+
+        // Session B started 91 days ago and had a single long span ending 89 days ago (so ended_at_utc >= cutoff, start_time_utc < cutoff)
+        var longSpanDurationMs = (long)TimeSpan.FromDays(2).TotalMilliseconds;
+        var lineB = TestOtlpFactory.BuildOtlpLine(
+            TestOtlpFactory.MakeSpan("trB", "spB1", null, "sess-straddle-empty", "chat", "chat", now.AddDays(-91),
+                durationMs: longSpanDurationMs, model: "gpt-4.1", inputTokens: 5_000, outputTokens: 100, cacheReadTokens: 0, inputMessages: "境界跨ぎ単一スパン"));
+
+        await File.WriteAllTextAsync(Path.Combine(_rawDir, "traces.jsonl"), lineA + "\n" + lineB + "\n", new UTF8Encoding(false));
+        await ingest.IngestDirectoryAsync(_rawDir);
+
+        var dryRun = await repo.PurgeAsync(cutoff, dryRun: true, vacuum: false);
+        Assert.Equal(1, dryRun.SessionsAffected); // Session B becomes empty and will be deleted
+        Assert.Equal(3, dryRun.SpansAffected);    // spA1, spAT1, spB1
+        Assert.Equal(1, dryRun.ToolCallsAffected); // spAT1
+
+        var actual = await repo.PurgeAsync(cutoff, dryRun: false, vacuum: false);
+        Assert.Equal(dryRun.SessionsAffected, actual.SessionsAffected);
+        Assert.Equal(dryRun.SpansAffected, actual.SpansAffected);
+        Assert.Equal(dryRun.ToolCallsAffected, actual.ToolCallsAffected);
+
+        await using var conn = await repo.OpenConnectionAsync();
+
+        // Session B must not be left orphaned
+        using var checkB = conn.CreateCommand();
+        checkB.CommandText = "SELECT COUNT(*) FROM sessions WHERE session_id = 'sess-straddle-empty';";
+        Assert.Equal(0L, (long)(await checkB.ExecuteScalarAsync() ?? -1L));
+
+        // Session A must have recomputed aggregates reflecting ONLY remaining spans
+        using var checkA = conn.CreateCommand();
+        checkA.CommandText = "SELECT primary_model, chat_turns, total_input_tokens, total_cache_read_tokens, tool_call_count, tool_error_count FROM sessions WHERE session_id = 'sess-straddle-keep';";
+        await using var reader = await checkA.ExecuteReaderAsync();
+        Assert.True(await reader.ReadAsync());
+        Assert.Equal("gpt-4.1-mini", reader.GetString(0));
+        Assert.Equal(1, reader.GetInt32(1));
+        Assert.Equal(10_000, reader.GetInt64(2));
+        Assert.Equal(8_000, reader.GetInt64(3));
+        Assert.Equal(1, reader.GetInt32(4));
+        Assert.Equal(0, reader.GetInt32(5));
+
+        // Verify FTS5 integrity
+        using var ftsCheck = conn.CreateCommand();
+        ftsCheck.CommandText = "INSERT INTO spans_fts(spans_fts) VALUES('integrity-check');";
+        await ftsCheck.ExecuteNonQueryAsync();
+    }
+
+    [Fact]
+    public async Task Search_SupportsHybridShortAndLongTokens_MultiShortTokens_AndTokenSnippets()
+    {
+        var repo = new TelemetryRepository(_dbPath);
+        var ingest = new JsonlIngestService(repo);
+        var now = DateTimeOffset.UtcNow;
+
+        var longPrefix = new string('あ', 150);
+        var line = TestOtlpFactory.BuildOtlpLine(
+            TestOtlpFactory.MakeSpan("trS1", "spS1", null, "sess-match-both", "chat", "chat", now.AddMinutes(-3),
+                model: "gpt-4.1", inputMessages: $"{longPrefix} DB 接続時のエラー調査を実施しました"),
+            TestOtlpFactory.MakeSpan("trS2", "spS2", null, "sess-long-only", "chat", "chat", now.AddMinutes(-2),
+                model: "gpt-4.1", inputMessages: "フロントエンドのエラー調査を実施しました"),
+            TestOtlpFactory.MakeSpan("trS3", "spS3", null, "sess-short-only", "chat", "chat", now.AddMinutes(-1),
+                model: "gpt-4.1", inputMessages: "DB の設定変更のみ"));
+
+        await File.WriteAllTextAsync(Path.Combine(_rawDir, "traces.jsonl"), line + "\n", new UTF8Encoding(false));
+        await ingest.IngestDirectoryAsync(_rawDir);
+
+        // Mixed short ("DB", 2 chars) + long ("エラー調査", 5 chars) must NOT drop "DB"
+        var hybridHits = await repo.SearchMessagesAsync("DB エラー調査", 10);
+        Assert.Single(hybridHits);
+        Assert.Equal("sess-match-both", hybridHits[0].SessionId);
+        Assert.Equal("fts5+like", hybridHits[0].SearchMode);
+        Assert.Contains("エラー調査", hybridHits[0].MatchedExcerpt);
+
+        // Multi short tokens ("DB" + "調査") separated by other words must match via AND LIKE fallback
+        var multiShortHits = await repo.SearchMessagesAsync("DB 調査", 10);
+        Assert.Single(multiShortHits);
+        Assert.Equal("sess-match-both", multiShortHits[0].SessionId);
+        Assert.Equal("like-fallback", multiShortHits[0].SearchMode);
+    }
 }

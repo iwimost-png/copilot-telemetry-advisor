@@ -146,7 +146,6 @@ public static class SqliteSchema
     {
         using var pragma = connection.CreateCommand();
         pragma.CommandText = """
-            PRAGMA journal_mode = WAL;
             PRAGMA synchronous = NORMAL;
             PRAGMA foreign_keys = ON;
             PRAGMA busy_timeout = 5000;
@@ -157,6 +156,10 @@ public static class SqliteSchema
     public static async Task InitializeAsync(SqliteConnection connection, CancellationToken cancellationToken = default)
     {
         await ConfigureConnectionAsync(connection, cancellationToken);
+        using var walCmd = connection.CreateCommand();
+        walCmd.CommandText = "PRAGMA journal_mode = WAL;";
+        await walCmd.ExecuteNonQueryAsync(cancellationToken);
+
         using var cmd = connection.CreateCommand();
         cmd.CommandText = SchemaSql;
         await cmd.ExecuteNonQueryAsync(cancellationToken);

@@ -225,7 +225,7 @@ Write-Host "[Validate] Target JSONL path: $OutputFile"
 $prevOutputEnv = $env:COPILOT_OTEL_OUTPUT_PATH
 try {
     $env:COPILOT_OTEL_OUTPUT_PATH = $OutputFile
-    & $OtelExe validate --config=$ResolvedConfigPath
+    & $OtelExe validate "--config=$ResolvedConfigPath"
     if ($LASTEXITCODE -ne 0) {
         throw "otelcol-contrib validate failed with exit code $LASTEXITCODE"
     }
@@ -261,7 +261,10 @@ if ($RegisterService) {
         -StartupType Automatic | Out-Null
 
     # Configure automatic restart on failure
-    & sc.exe failure $ServiceName reset= 86400 actions= restart/15000/restart/30000/restart/60000 | Out-Null
+    $failureOut = & sc.exe failure $ServiceName reset= 86400 actions= restart/15000/restart/30000/restart/60000 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warning "Failed to configure service recovery actions via sc.exe failure (exit $LASTEXITCODE): $failureOut"
+    }
 
     # Inject service-scoped environment variable for absolute output path
     $regPath = "HKLM:\SYSTEM\CurrentControlSet\Services\$ServiceName"
@@ -279,17 +282,17 @@ if ($RegisterService) {
         # Verify 127.0.0.1:4318 listener
         $listening = $false
         for ($i = 0; $i -lt 10; $i++) {
+            $client = New-Object System.Net.Sockets.TcpClient
             try {
-                $client = New-Object System.Net.Sockets.TcpClient
                 $iar = $client.BeginConnect("127.0.0.1", 4318, $null, $null)
                 if ($iar.AsyncWaitHandle.WaitOne(500, $false) -and $client.Connected) {
                     $listening = $true
-                    $client.Close()
                     break
                 }
-                $client.Close()
             } catch {
                 # Retry until ready
+            } finally {
+                $client.Dispose()
             }
             Start-Sleep -Milliseconds 500
         }

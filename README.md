@@ -20,7 +20,7 @@ GitHub Copilot（VS Code Chat / Copilot CLI）の OpenTelemetry（OTel）テレ�
 ## セキュリティ・集計上の厳守事項
 
 - **外部非公開**: OTel Collector の受信口は `127.0.0.1:4318` のみにバインド。
-- **事前マスキング**: JSONL 出力前に OTel Collector の `transform` プロセッサで `ghp_*` / `github_pat_*` / `sk-*` / `Bearer *` / `Basic *` / AWS・Google・Slack キー / 秘密鍵 / 接続文字列パスワード等を `[REDACTED]` に置換（Span Attributes / Span Events / Status Message のすべてを対象）。
+- **事前マスキング**: JSONL 出力前に OTel Collector の `transform` プロセッサで `ghp_*` / `github_pat_*` / `sk-*` / `Bearer *` / `Basic *` / AWS・Google・Slack キー / 秘密鍵 / URL 認証情報 / 接続文字列パスワード（クォート付き含む）等を `[REDACTED]` に置換（Span Attributes / Span Events / Status Message のすべてを対象）。
 - **肥大化防止**: `gen_ai.tool.definitions` 属性を削除した上で、サイズ・世代・日数ローテーション付き JSONL へ保存。
 - **機密・収集データの非追跡**: `.env`、`data/`、`tools/`、`output/` は `.gitignore` で除外。
 - **メトリクス二重計上防止（Phase 2）**: トークン集計は `gen_ai.operation.name == "chat"` のスパンのみを対象とし、親スパン `invoke_agent` との二重計上を防止。
@@ -187,7 +187,7 @@ dotnet test src/CopilotTelemetryAdvisor.sln
 
 ## Phase 3: AI 改善提案ジェネレーター (`advise` サブコマンド)
 
-Phase 2 で抽出した構造化 JSON（`output/analysis-*.json`）と、対象リポジトリ配下の `.github/copilot-instructions.md`・`.github/instructions/**/*.instructions.md`・`.github/prompts/**/*.prompt.md`・`**/SKILL.md` を突き合わせ、コンテキストを文字数予算内に自動最適化した上で週次改善レポート（Markdown）を生成します。
+Phase 2 で抽出した構造化 JSON（`output/analysis-*.json`）と、対象リポジトリ配下の `.github/copilot-instructions.md`・`AGENTS.md`・`.github/instructions/**/*.instructions.md`・`.github/agents/**/*.agent.md`・`.github/prompts/**/*.prompt.md`・`**/SKILL.md` を突き合わせ、コンテキストを文字数予算内に自動最適化した上で週次改善レポート（Markdown）を生成します。
 
 LLM 呼び出し口は `Microsoft.Extensions.AI` の `IChatClient`（MIT ライセンス）で抽象化しており、設定で切り替えられます。
 
@@ -212,8 +212,8 @@ LLM 呼び出し口は `Microsoft.Extensions.AI` の `IChatClient`（MIT ライ�
   CTA_AZURE_OPENAI_DEPLOYMENT=gpt-4.1-mini
   ```
 
-- **ローカル CLI 実行（Copilot CLI 等、`appsettings.Local.json` で指定）**:
-  `Advice.Provider = "CopilotCli"` とし、`Advice.CopilotCli.Executable` / `Arguments` を設定します。
+- **ローカル CLI 実行（Copilot CLI 等、`.env` または `appsettings.Local.json` で指定）**:
+  `CTA_LLM_PROVIDER=CopilotCli`（または `Advice.Provider = "CopilotCli"`）とし、`CTA_COPILOT_CLI_EXECUTABLE` / `CTA_COPILOT_CLI_ARGUMENTS` / `CTA_COPILOT_CLI_TIMEOUT_SECONDS`（または `Advice.CopilotCli.*`）を設定します。
 
 ### 2. 事前プロンプト確認（API キー不要のドライラン）
 

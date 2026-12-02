@@ -39,6 +39,7 @@ public sealed class AnalysisOptions
     public Dictionary<string, string> ModelTiers { get; set; } = new(StringComparer.OrdinalIgnoreCase)
     {
         ["claude-opus"] = "high",
+        ["opus"] = "high",
         ["o1-pro"] = "high",
         ["o3-pro"] = "high",
         ["o3"] = "high",
@@ -47,6 +48,7 @@ public sealed class AnalysisOptions
         ["gemini-2.5-pro"] = "high",
         ["gemini-3-pro"] = "high",
         ["claude-sonnet"] = "standard",
+        ["sonnet"] = "standard",
         ["gpt-5"] = "standard",
         ["gpt-4.1"] = "standard",
         ["gpt-4o"] = "standard",
@@ -57,9 +59,14 @@ public sealed class AnalysisOptions
         ["gpt-4.1-nano"] = "light",
         ["gpt-4o-mini"] = "light",
         ["gpt-5-mini"] = "light",
+        ["gpt-5-nano"] = "light",
         ["claude-haiku"] = "light",
         ["gemini-2.5-flash"] = "light",
         ["gemini-3-flash"] = "light",
+        ["-flash"] = "light",
+        ["-haiku"] = "light",
+        ["-mini"] = "light",
+        ["-nano"] = "light",
         ["flash"] = "light",
         ["haiku"] = "light",
         ["mini"] = "light",
@@ -100,7 +107,7 @@ public sealed class AdviceOptions
     public AzureOpenAIOptions AzureOpenAI { get; set; } = new();
     public CopilotCliProviderOptions CopilotCli { get; set; } = new();
 
-    public float Temperature { get; set; } = 0.2f;
+    public float? Temperature { get; set; } = 0.2f;
     public int MaxOutputTokens { get; set; } = 4096;
     public int MaxPromptChars { get; set; } = 32_000;
     public int MaxInstructionCharsPerFile { get; set; } = 6_000;

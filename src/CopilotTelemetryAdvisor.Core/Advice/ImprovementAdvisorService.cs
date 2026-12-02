@@ -60,9 +60,12 @@ public sealed class ImprovementAdvisorService
 
         var chatOptions = new ChatOptions
         {
-            Temperature = _options.Temperature,
             MaxOutputTokens = _options.MaxOutputTokens
         };
+        if (_options.Temperature.HasValue)
+        {
+            chatOptions.Temperature = _options.Temperature.Value;
+        }
 
         var response = await _chatClient.GetResponseAsync(messages, chatOptions, cancellationToken);
         var llmBody = (response.Text ?? string.Empty).Trim();
@@ -95,8 +98,9 @@ public sealed class ImprovementAdvisorService
         long? llmOutTokens,
         string llmBody)
     {
+        var inv = CultureInfo.InvariantCulture;
         var sb = new StringBuilder();
-        var nowUtc = DateTimeOffset.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", CultureInfo.InvariantCulture);
+        var nowUtc = DateTimeOffset.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", inv);
 
         sb.AppendLine("# GitHub Copilot AI 改善提案レポート");
         sb.AppendLine();
@@ -104,18 +108,39 @@ public sealed class ImprovementAdvisorService
         sb.AppendLine();
         sb.AppendLine($"- **生成日時 (UTC)**: `{nowUtc}`");
         sb.AppendLine($"- **分析対象期間 (UTC)**: `{report.FromUtc}` 〜 `{report.ToUtc}`");
-        sb.AppendLine($"- **分析対象セッション**: 全 {report.Selection.AnalyzedSessions:N0} 件中、ルール抽出 {report.Selection.SelectedSessions:N0} 件（プロンプト投入 {prompt.IncludedSessionsCount:N0} 件）");
-        sb.AppendLine($"- **全体加重キャッシュヒット率**: {report.Overall.WeightedCacheHitRatePct.ToString("F2", CultureInfo.InvariantCulture)}%（`chat` スパン総入力 {report.Overall.TotalInputTokens:N0} tokens）");
+        sb.AppendLine(string.Create(inv, $"- **分析対象セッション**: 全 {report.Selection.AnalyzedSessions:N0} 件中、ルール抽出 {report.Selection.SelectedSessions:N0} 件（プロンプト投入 {prompt.IncludedSessionsCount:N0} 件）"));
+        sb.AppendLine(string.Create(inv, $"- **全体加重キャッシュヒット率**: {report.Overall.WeightedCacheHitRatePct:F2}%（`chat` スパン総入力 {report.Overall.TotalInputTokens:N0} tokens）"));
         sb.AppendLine($"- **使用 LLM**: `{providerName}` / `{modelName}`");
         if (llmInTokens.HasValue || llmOutTokens.HasValue)
         {
-            sb.AppendLine($"- **分析 LLM 消費トークン**: input={llmInTokens?.ToString("N0") ?? "-"}, output={llmOutTokens?.ToString("N0") ?? "-"}");
+            var inStr = llmInTokens.HasValue ? llmInTokens.Value.ToString("N0", inv) : "-";
+            var outStr = llmOutTokens.HasValue ? llmOutTokens.Value.ToString("N0", inv) : "-";
+            sb.AppendLine($"- **分析 LLM 消費トークン**: input={inStr}, output={outStr}");
         }
         else
         {
-            sb.AppendLine($"- **投入プロンプト規模**: {prompt.TotalChars:N0} 文字（推定約 {prompt.EstimatedTokens:N0} tokens）");
+            sb.AppendLine(string.Create(inv, $"- **投入プロンプト規模**: {prompt.TotalChars:N0} 文字（推定約 {prompt.EstimatedTokens:N0} tokens）"));
         }
-        sb.AppendLine($"- **参照した指示書 / Skill ファイル**: {(assets.Count == 0 ? "なし（未整備のため初回テンプレート提案モード）" : string.Join(", ", assets.Select(a => $"`{a.RelativePath}`")))}");
+
+        string assetsSummary;
+        if (assets.Count == 0)
+        {
+            assetsSummary = "なし（未整備のため初回テンプレート提案モード）";
+        }
+        else
+        {
+            var included = assets.Take(Math.Clamp(prompt.IncludedAssetsCount, 0, assets.Count)).ToList();
+            var omittedCount = assets.Count - included.Count;
+            assetsSummary = included.Count > 0
+                ? string.Join(", ", included.Select(a => $"`{a.RelativePath}`"))
+                : "なし（予算上限により抜粋省略）";
+            if (omittedCount > 0)
+            {
+                assetsSummary += $"（他 {omittedCount} 件は予算上限により抜粋省略）";
+            }
+        }
+        sb.AppendLine($"- **参照した指示書 / Skill ファイル**: {assetsSummary}");
+
         if (prompt.WasTruncated)
         {
             sb.AppendLine("- **注記**: プロンプトサイズ予算上限により一部コンテンツを抜粋・省略しています（`Advice.MaxPromptChars` で調整可能）。");

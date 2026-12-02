@@ -108,6 +108,7 @@ public sealed class SessionAnalyzer
         var models = modelBuckets.Values
             .OrderByDescending(m => m.InputTokens)
             .ThenByDescending(m => m.ChatTurns)
+            .ThenBy(m => m.Model, StringComparer.OrdinalIgnoreCase)
             .Select(m => new ModelMetrics
             {
                 Model = m.Model,
@@ -128,6 +129,7 @@ public sealed class SessionAnalyzer
             .Where(t => t.ErrorCount > 0)
             .OrderByDescending(t => t.ErrorCount)
             .ThenByDescending(t => t.TotalCalls)
+            .ThenBy(t => t.ToolName, StringComparer.OrdinalIgnoreCase)
             .Take(15)
             .Select(t => new ToolFailureSummary
             {
@@ -146,14 +148,18 @@ public sealed class SessionAnalyzer
             .ThenByDescending(s => s.TotalInputTokens)
             .ThenByDescending(s => s.ToolErrorCount)
             .ThenByDescending(s => s.StartedAtUtc, StringComparer.Ordinal)
+            .ThenBy(s => s.SessionId, StringComparer.Ordinal)
             .ToList();
 
         int targetCount = 0;
         if (orderedFlagged.Count > 0)
         {
-            var pctCount = (int)Math.Ceiling(sessions.Count * Math.Clamp(_options.TopPercent, 1.0, 100.0) / 100.0);
-            targetCount = Math.Max(_options.MinSelectedSessions, pctCount);
-            targetCount = Math.Min(targetCount, _options.MaxSelectedSessions);
+            var clampedPct = Math.Clamp(_options.TopPercent, 0.01, 100.0);
+            var minSelected = Math.Max(0, _options.MinSelectedSessions);
+            var maxSelected = Math.Max(1, _options.MaxSelectedSessions);
+            var pctCount = (int)Math.Ceiling(sessions.Count * clampedPct / 100.0);
+            targetCount = Math.Max(minSelected, pctCount);
+            targetCount = Math.Min(targetCount, maxSelected);
             targetCount = Math.Min(targetCount, orderedFlagged.Count);
         }
 
@@ -201,7 +207,11 @@ public sealed class SessionAnalyzer
         }
 
         var primaryModel = modelCounts.Count > 0
-            ? modelCounts.OrderByDescending(kv => kv.Value.Count).ThenByDescending(kv => kv.Value.Input).First().Key
+            ? modelCounts
+                .OrderByDescending(kv => kv.Value.Count)
+                .ThenByDescending(kv => kv.Value.Input)
+                .ThenBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase)
+                .First().Key
             : "unknown";
         var primaryModelTier = MetricsCalculator.ResolveModelTier(primaryModel, _options.ModelTiers);
         var weightedCachePct = MetricsCalculator.ComputeWeightedCacheHitRatePct(sessCacheRead, sessInput);
@@ -250,17 +260,20 @@ public sealed class SessionAnalyzer
 
         var triggered = new List<TriggeredRule>();
 
-        // Rule 1: Wandering / rework session (chat turn count exceeds threshold)
+        // Rule 1: Wandering / rework session (chat turn count reaches or exceeds threshold)
         if (chatTurns >= thresholds.MaxChatTurns)
         {
             int excess = chatTurns - thresholds.MaxChatTurns;
             int score = Math.Min(45, 25 + excess * 3);
+            var thresholdDesc = excess > 0
+                ? $"閾値 {thresholds.MaxChatTurns} 回超過"
+                : $"閾値 {thresholds.MaxChatTurns} 回に到達";
             triggered.Add(new TriggeredRule
             {
                 RuleId = "R1_HIGH_TURN_COUNT",
                 Category = "迷走・手戻りセッション",
                 Score = score,
-                Reason = $"1セッション内の chat ターン数が {chatTurns} 回（閾値 {thresholds.MaxChatTurns} 回超過）"
+                Reason = $"1セッション内の chat ターン数が {chatTurns} 回（{thresholdDesc}）"
             });
         }
 
@@ -311,17 +324,20 @@ public sealed class SessionAnalyzer
             if (highSessionInput)
             {
                 score += 20;
-                reasons.Add($"セッション総入力トークン {sessInput:N0}（閾値 {thresholds.HighSessionInputTokens:N0}）");
+                reasons.Add(string.Create(CultureInfo.InvariantCulture,
+                    $"セッション総入力トークン {sessInput:N0}（閾値 {thresholds.HighSessionInputTokens:N0}）"));
             }
             if (highSingleTurnInput)
             {
                 score += 15;
-                reasons.Add($"単一ターン最大入力 {maxSingleTurnInput:N0}（閾値 {thresholds.HighSingleTurnInputTokens:N0}）");
+                reasons.Add(string.Create(CultureInfo.InvariantCulture,
+                    $"単一ターン最大入力 {maxSingleTurnInput:N0}（閾値 {thresholds.HighSingleTurnInputTokens:N0}）"));
             }
             if (lowCacheEfficiency)
             {
                 score += weightedCachePct < thresholds.MinCacheHitRatePct / 2.0 ? 20 : 12;
-                reasons.Add($"加重キャッシュヒット率 {weightedCachePct:F1}%（閾値 {thresholds.MinCacheHitRatePct:F1}% 未満）");
+                reasons.Add(string.Create(CultureInfo.InvariantCulture,
+                    $"加重キャッシュヒット率 {weightedCachePct:F1}%（閾値 {thresholds.MinCacheHitRatePct:F1}% 未満）"));
             }
 
             triggered.Add(new TriggeredRule
@@ -349,7 +365,8 @@ public sealed class SessionAnalyzer
                 RuleId = "R4_OVERPROVISIONED_MODEL",
                 Category = "モデル過剰選択",
                 Score = score,
-                Reason = $"高単価モデル '{primaryModel}' を軽量タスクで使用（chat={chatTurns}ターン, tool={toolCallCount}回, 出力={sessOutput:N0} tokens）"
+                Reason = string.Create(CultureInfo.InvariantCulture,
+                    $"高単価モデル '{primaryModel}' を軽量タスクで使用（chat={chatTurns}ターン, tool={toolCallCount}回, 出力={sessOutput:N0} tokens）")
             });
         }
 
@@ -409,17 +426,32 @@ public sealed class SessionAnalyzer
         }
         else
         {
-            // Always pick first turn, peak input token turn, lowest cache hit turn, and last turn
+            // Priority order respecting cap: first turn, last turn, peak input token turn, lowest cache hit turn
             chosenIndices.Add(0);
-            chosenIndices.Add(chatSpans.Count - 1);
 
-            int peakInputIdx = 0;
-            for (int i = 1; i < chatSpans.Count; i++)
+            if (chosenIndices.Count < cap)
+                chosenIndices.Add(chatSpans.Count - 1);
+
+            if (chosenIndices.Count < cap)
             {
-                if (chatSpans[i].InputTokens > chatSpans[peakInputIdx].InputTokens)
-                    peakInputIdx = i;
+                int peakInputIdx = 0;
+                for (int i = 1; i < chatSpans.Count; i++)
+                {
+                    if (chatSpans[i].InputTokens > chatSpans[peakInputIdx].InputTokens)
+                        peakInputIdx = i;
+                }
+                chosenIndices.Add(peakInputIdx);
             }
-            chosenIndices.Add(peakInputIdx);
+
+            if (chosenIndices.Count < cap)
+            {
+                // Prefer turns after turn 0 (when prompt caching should already be warmed up) to spotlight cache drops
+                int lowestCacheIdx = FindLowestCacheHitTurnIndex(chatSpans, startIndex: 1);
+                if (lowestCacheIdx < 0)
+                    lowestCacheIdx = FindLowestCacheHitTurnIndex(chatSpans, startIndex: 0);
+                if (lowestCacheIdx >= 0)
+                    chosenIndices.Add(lowestCacheIdx);
+            }
 
             // Fill remaining slots evenly across the middle of the session
             double step = (double)(chatSpans.Count - 1) / Math.Max(1, cap - 1);
@@ -449,11 +481,34 @@ public sealed class SessionAnalyzer
             .ToList();
     }
 
+    private static int FindLowestCacheHitTurnIndex(IReadOnlyList<ChatSpanRecord> chatSpans, int startIndex)
+    {
+        int bestIdx = -1;
+        double lowestRate = double.MaxValue;
+        long bestInputTokens = -1;
+
+        for (int i = startIndex; i < chatSpans.Count; i++)
+        {
+            var span = chatSpans[i];
+            if (span.InputTokens <= 0) continue;
+
+            double rate = (double)span.CacheReadInputTokens / span.InputTokens;
+            if (bestIdx < 0 || rate < lowestRate || (Math.Abs(rate - lowestRate) < 1e-9 && span.InputTokens > bestInputTokens))
+            {
+                bestIdx = i;
+                lowestRate = rate;
+                bestInputTokens = span.InputTokens;
+            }
+        }
+
+        return bestIdx;
+    }
+
     private static string? TruncateCompact(string? text, int maxChars)
     {
         if (string.IsNullOrWhiteSpace(text)) return null;
         var singleLine = text.Replace('\r', ' ').Replace('\n', ' ').Trim();
-        return singleLine.Length <= maxChars ? singleLine : singleLine[..maxChars] + "...";
+        return TextSafety.Truncate(singleLine, maxChars, "...");
     }
 
     private sealed class ModelAccumulator(string model)

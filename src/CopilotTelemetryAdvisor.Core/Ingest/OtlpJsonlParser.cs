@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using CopilotTelemetryAdvisor.Core.Models;
 using CopilotTelemetryAdvisor.Core.Options;
@@ -7,6 +8,11 @@ namespace CopilotTelemetryAdvisor.Core.Ingest;
 
 public sealed class OtlpJsonlParser
 {
+    private static readonly JsonSerializerOptions RelaxedJsonOptions = new()
+    {
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+    };
+
     private static readonly HashSet<string> LargeOrPromotedAttributeKeys = new(StringComparer.OrdinalIgnoreCase)
     {
         "gen_ai.tool.definitions",
@@ -25,10 +31,17 @@ public sealed class OtlpJsonlParser
         _options = options ?? new IngestOptions();
     }
 
+    private static readonly long MaxUtcOffsetTicks = DateTimeOffset.MaxValue.Ticks - DateTimeOffset.UnixEpoch.Ticks;
+
     public IReadOnlyList<ParsedSpan> ParseLine(string jsonLine)
     {
         using var doc = JsonDocument.Parse(jsonLine);
         var root = doc.RootElement;
+        if (root.ValueKind != JsonValueKind.Object)
+        {
+            throw new JsonException($"Expected JSON object at root of OTLP JSONL line, found {root.ValueKind}.");
+        }
+
         if (!root.TryGetProperty("resourceSpans", out var resourceSpans) ||
             resourceSpans.ValueKind != JsonValueKind.Array)
         {
@@ -39,9 +52,11 @@ public sealed class OtlpJsonlParser
 
         foreach (var rs in resourceSpans.EnumerateArray())
         {
+            if (rs.ValueKind != JsonValueKind.Object) continue;
+
             var resourceAttrs = ExtractAttributes(rs.TryGetProperty("resource", out var resEl) ? resEl : default);
             var serviceName = GetString(resourceAttrs, "service.name");
-            var sourceClient = InferSourceClient(serviceName);
+            var resourceSourceClient = InferSourceClient(serviceName);
 
             if (!rs.TryGetProperty("scopeSpans", out var scopeSpans) ||
                 scopeSpans.ValueKind != JsonValueKind.Array)
@@ -51,6 +66,15 @@ public sealed class OtlpJsonlParser
 
             foreach (var ss in scopeSpans.EnumerateArray())
             {
+                if (ss.ValueKind != JsonValueKind.Object) continue;
+
+                var scopeName = ss.TryGetProperty("scope", out var scopeEl)
+                    ? GetJsonString(scopeEl, "name")
+                    : null;
+                var sourceClient = resourceSourceClient != "unknown"
+                    ? resourceSourceClient
+                    : InferSourceClient(scopeName);
+
                 if (!ss.TryGetProperty("spans", out var spans) ||
                     spans.ValueKind != JsonValueKind.Array)
                 {
@@ -59,7 +83,9 @@ public sealed class OtlpJsonlParser
 
                 foreach (var spanEl in spans.EnumerateArray())
                 {
-                    var parsed = ParseSpanElement(spanEl, sourceClient);
+                    if (spanEl.ValueKind != JsonValueKind.Object) continue;
+
+                    var parsed = ParseSpanElement(spanEl, sourceClient, resourceAttrs);
                     if (parsed is not null)
                     {
                         results.Add(parsed);
@@ -71,7 +97,10 @@ public sealed class OtlpJsonlParser
         return results;
     }
 
-    private ParsedSpan? ParseSpanElement(JsonElement spanEl, string sourceClient)
+    private ParsedSpan? ParseSpanElement(
+        JsonElement spanEl,
+        string sourceClient,
+        Dictionary<string, string> resourceAttrs)
     {
         var traceId = GetJsonString(spanEl, "traceId");
         var spanId = GetJsonString(spanEl, "spanId");
@@ -84,8 +113,8 @@ public sealed class OtlpJsonlParser
         if (string.IsNullOrWhiteSpace(parentSpanId)) parentSpanId = null;
 
         var spanName = GetJsonString(spanEl, "name") ?? "unnamed";
-        var startNs = ParseUnixNano(spanEl, "startTimeUnixNano");
-        var endNs = ParseUnixNano(spanEl, "endTimeUnixNano");
+        var startNs = Math.Max(0L, ParseUnixNano(spanEl, "startTimeUnixNano"));
+        var endNs = Math.Max(0L, ParseUnixNano(spanEl, "endTimeUnixNano"));
         if (endNs < startNs) endNs = startNs;
 
         var startUtc = UnixNanoToUtcString(startNs);
@@ -100,21 +129,27 @@ public sealed class OtlpJsonlParser
             ?? GetString(attrs, "session.id")
             ?? GetString(attrs, "copilot.session.id")
             ?? GetString(attrs, "github.copilot.session.id")
+            ?? GetString(resourceAttrs, "gen_ai.conversation.id")
+            ?? GetString(resourceAttrs, "session.id")
+            ?? GetString(resourceAttrs, "copilot.session.id")
+            ?? GetString(resourceAttrs, "github.copilot.session.id")
             ?? traceId;
 
-        var operationName = GetString(attrs, "gen_ai.operation.name");
+        var operationName = GetString(attrs, "gen_ai.operation.name")?.Trim().ToLowerInvariant();
+        if (string.IsNullOrEmpty(operationName)) operationName = null;
+
         var providerName = GetString(attrs, "gen_ai.provider.name") ?? GetString(attrs, "gen_ai.system");
         var requestModel = GetString(attrs, "gen_ai.request.model");
         var responseModel = GetString(attrs, "gen_ai.response.model");
 
-        var inputTokens = GetInt64(attrs, "gen_ai.usage.input_tokens")
-            ?? GetInt64(attrs, "gen_ai.usage.prompt_tokens");
-        var outputTokens = GetInt64(attrs, "gen_ai.usage.output_tokens")
-            ?? GetInt64(attrs, "gen_ai.usage.completion_tokens");
-        var cacheReadTokens = GetInt64(attrs, "gen_ai.usage.cache_read.input_tokens")
-            ?? GetInt64(attrs, "gen_ai.usage.input_tokens.cached")
-            ?? GetInt64(attrs, "gen_ai.usage.cached_tokens");
-        var cacheCreationTokens = GetInt64(attrs, "gen_ai.usage.cache_creation.input_tokens");
+        var inputTokens = GetNonNegativeInt64(attrs, "gen_ai.usage.input_tokens")
+            ?? GetNonNegativeInt64(attrs, "gen_ai.usage.prompt_tokens");
+        var outputTokens = GetNonNegativeInt64(attrs, "gen_ai.usage.output_tokens")
+            ?? GetNonNegativeInt64(attrs, "gen_ai.usage.completion_tokens");
+        var cacheReadTokens = GetNonNegativeInt64(attrs, "gen_ai.usage.cache_read.input_tokens")
+            ?? GetNonNegativeInt64(attrs, "gen_ai.usage.input_tokens.cached")
+            ?? GetNonNegativeInt64(attrs, "gen_ai.usage.cached_tokens");
+        var cacheCreationTokens = GetNonNegativeInt64(attrs, "gen_ai.usage.cache_creation.input_tokens");
 
         var finishReasons = GetString(attrs, "gen_ai.response.finish_reasons");
 
@@ -169,7 +204,7 @@ public sealed class OtlpJsonlParser
         }
         if (filtered.Count > 0)
         {
-            remainingAttrsJson = JsonSerializer.Serialize(filtered);
+            remainingAttrsJson = JsonSerializer.Serialize(filtered, RelaxedJsonOptions);
         }
 
         return new ParsedSpan
@@ -205,7 +240,8 @@ public sealed class OtlpJsonlParser
 
     private static (string? Prompts, string? Completions) ExtractEventMessages(JsonElement spanEl)
     {
-        if (!spanEl.TryGetProperty("events", out var eventsEl) ||
+        if (spanEl.ValueKind != JsonValueKind.Object ||
+            !spanEl.TryGetProperty("events", out var eventsEl) ||
             eventsEl.ValueKind != JsonValueKind.Array)
         {
             return (null, null);
@@ -216,6 +252,8 @@ public sealed class OtlpJsonlParser
 
         foreach (var ev in eventsEl.EnumerateArray())
         {
+            if (ev.ValueKind != JsonValueKind.Object) continue;
+
             var evName = GetJsonString(ev, "name") ?? string.Empty;
             var evAttrs = ExtractAttributes(ev);
 
@@ -224,8 +262,10 @@ public sealed class OtlpJsonlParser
                 evName.Contains("system.message", StringComparison.OrdinalIgnoreCase))
             {
                 var content = GetString(evAttrs, "gen_ai.prompt")
+                    ?? GetString(evAttrs, "gen_ai.input.messages")
                     ?? GetString(evAttrs, "content")
-                    ?? GetString(evAttrs, "message");
+                    ?? GetString(evAttrs, "message")
+                    ?? GetString(evAttrs, "body");
                 if (!string.IsNullOrWhiteSpace(content))
                     prompts.Add(content);
             }
@@ -234,8 +274,10 @@ public sealed class OtlpJsonlParser
                      evName.Contains("assistant.message", StringComparison.OrdinalIgnoreCase))
             {
                 var content = GetString(evAttrs, "gen_ai.completion")
+                    ?? GetString(evAttrs, "gen_ai.output.messages")
                     ?? GetString(evAttrs, "content")
-                    ?? GetString(evAttrs, "message");
+                    ?? GetString(evAttrs, "message")
+                    ?? GetString(evAttrs, "body");
                 if (!string.IsNullOrWhiteSpace(content))
                     completions.Add(content);
             }
@@ -258,6 +300,7 @@ public sealed class OtlpJsonlParser
 
         foreach (var kv in attrsEl.EnumerateArray())
         {
+            if (kv.ValueKind != JsonValueKind.Object) continue;
             var key = GetJsonString(kv, "key");
             if (string.IsNullOrEmpty(key)) continue;
             if (!kv.TryGetProperty("value", out var valEl)) continue;
@@ -285,17 +328,86 @@ public sealed class OtlpJsonlParser
             return dv.ValueKind == JsonValueKind.String ? dv.GetString() : dv.GetRawText();
         if (valEl.TryGetProperty("boolValue", out var bv))
             return bv.ValueKind == JsonValueKind.True ? "true" : bv.ValueKind == JsonValueKind.False ? "false" : bv.GetRawText();
-        if (valEl.TryGetProperty("arrayValue", out var av))
-            return av.GetRawText();
-        if (valEl.TryGetProperty("kvlistValue", out var kv))
-            return kv.GetRawText();
+        if (valEl.TryGetProperty("arrayValue", out _))
+            return JsonSerializer.Serialize(UnwrapOtlpValue(valEl, 0), RelaxedJsonOptions);
+        if (valEl.TryGetProperty("kvlistValue", out _))
+            return JsonSerializer.Serialize(UnwrapOtlpValue(valEl, 0), RelaxedJsonOptions);
+
+        return null;
+    }
+
+    private static object? UnwrapOtlpValue(JsonElement valEl, int depth)
+    {
+        if (depth >= 16)
+            return valEl.GetRawText();
+
+        if (valEl.ValueKind != JsonValueKind.Object)
+        {
+            return valEl.ValueKind switch
+            {
+                JsonValueKind.String => valEl.GetString(),
+                JsonValueKind.Number => valEl.TryGetInt64(out var l) ? l : valEl.GetDouble(),
+                JsonValueKind.True => true,
+                JsonValueKind.False => false,
+                JsonValueKind.Null => null,
+                _ => valEl.GetRawText()
+            };
+        }
+
+        if (valEl.TryGetProperty("stringValue", out var sv))
+            return sv.ValueKind == JsonValueKind.String ? sv.GetString() : sv.ToString();
+        if (valEl.TryGetProperty("intValue", out var iv))
+        {
+            if (iv.ValueKind == JsonValueKind.Number && iv.TryGetInt64(out var l)) return l;
+            if (iv.ValueKind == JsonValueKind.String && long.TryParse(iv.GetString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed)) return parsed;
+            return iv.ToString();
+        }
+        if (valEl.TryGetProperty("doubleValue", out var dv))
+        {
+            if (dv.ValueKind == JsonValueKind.Number && dv.TryGetDouble(out var d)) return d;
+            if (dv.ValueKind == JsonValueKind.String && double.TryParse(dv.GetString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed)) return parsed;
+            return dv.ToString();
+        }
+        if (valEl.TryGetProperty("boolValue", out var bv))
+            return bv.ValueKind == JsonValueKind.True ? true : bv.ValueKind == JsonValueKind.False ? false : bv.ToString();
+
+        if (valEl.TryGetProperty("arrayValue", out var av) &&
+            av.ValueKind == JsonValueKind.Object &&
+            av.TryGetProperty("values", out var arrVals) &&
+            arrVals.ValueKind == JsonValueKind.Array)
+        {
+            var list = new List<object?>();
+            foreach (var item in arrVals.EnumerateArray())
+            {
+                list.Add(UnwrapOtlpValue(item, depth + 1));
+            }
+            return list;
+        }
+
+        if (valEl.TryGetProperty("kvlistValue", out var kv) &&
+            kv.ValueKind == JsonValueKind.Object &&
+            kv.TryGetProperty("values", out var kvVals) &&
+            kvVals.ValueKind == JsonValueKind.Array)
+        {
+            var dict = new Dictionary<string, object?>(StringComparer.Ordinal);
+            foreach (var entry in kvVals.EnumerateArray())
+            {
+                if (entry.ValueKind != JsonValueKind.Object) continue;
+                var k = GetJsonString(entry, "key");
+                if (string.IsNullOrEmpty(k)) continue;
+                dict[k] = entry.TryGetProperty("value", out var ev) ? UnwrapOtlpValue(ev, depth + 1) : null;
+            }
+            return dict;
+        }
 
         return null;
     }
 
     private static (string Code, string? Message) ParseStatus(JsonElement spanEl)
     {
-        if (!spanEl.TryGetProperty("status", out var statusEl) || statusEl.ValueKind != JsonValueKind.Object)
+        if (spanEl.ValueKind != JsonValueKind.Object ||
+            !spanEl.TryGetProperty("status", out var statusEl) ||
+            statusEl.ValueKind != JsonValueKind.Object)
             return ("UNSET", null);
 
         string code = "UNSET";
@@ -325,7 +437,7 @@ public sealed class OtlpJsonlParser
 
     private static long ParseUnixNano(JsonElement el, string propName)
     {
-        if (!el.TryGetProperty(propName, out var prop))
+        if (el.ValueKind != JsonValueKind.Object || !el.TryGetProperty(propName, out var prop))
             return 0;
 
         if (prop.ValueKind == JsonValueKind.Number && prop.TryGetInt64(out var num))
@@ -343,8 +455,8 @@ public sealed class OtlpJsonlParser
         if (unixNano <= 0)
             return DateTimeOffset.UnixEpoch.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", CultureInfo.InvariantCulture);
 
-        // 1 tick = 100 nanoseconds
-        var ticks = unixNano / 100L;
+        // 1 tick = 100 nanoseconds; clamp to valid DateTimeOffset range to avoid overflow on malformed inputs
+        var ticks = Math.Min(unixNano / 100L, MaxUtcOffsetTicks);
         var dto = DateTimeOffset.UnixEpoch.AddTicks(ticks);
         return dto.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", CultureInfo.InvariantCulture);
     }
@@ -352,12 +464,14 @@ public sealed class OtlpJsonlParser
     private static string InferSourceClient(string? serviceName)
     {
         if (string.IsNullOrWhiteSpace(serviceName)) return "unknown";
-        if (serviceName.Contains("cli", StringComparison.OrdinalIgnoreCase)) return "copilot-cli";
-        if (serviceName.Contains("chat", StringComparison.OrdinalIgnoreCase) ||
-            serviceName.Contains("vscode", StringComparison.OrdinalIgnoreCase) ||
-            serviceName.Contains("copilot", StringComparison.OrdinalIgnoreCase))
+        var trimmed = serviceName.Trim();
+        if (trimmed.StartsWith("unknown_service", StringComparison.OrdinalIgnoreCase)) return "unknown";
+        if (trimmed.Contains("cli", StringComparison.OrdinalIgnoreCase)) return "copilot-cli";
+        if (trimmed.Contains("chat", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.Contains("vscode", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.Contains("copilot", StringComparison.OrdinalIgnoreCase))
             return "vscode-chat";
-        return serviceName;
+        return trimmed;
     }
 
     private static string InferToolNameFromSpanName(string spanName)
@@ -378,12 +492,13 @@ public sealed class OtlpJsonlParser
     private static string? GetString(Dictionary<string, string> attrs, string key) =>
         attrs.TryGetValue(key, out var val) && !string.IsNullOrEmpty(val) ? val : null;
 
-    private static long? GetInt64(Dictionary<string, string> attrs, string key)
+    private static long? GetNonNegativeInt64(Dictionary<string, string> attrs, string key)
     {
         if (!attrs.TryGetValue(key, out var val)) return null;
         if (long.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed))
-            return parsed;
-        if (double.TryParse(val, NumberStyles.Float, CultureInfo.InvariantCulture, out var dbl))
+            return parsed >= 0 ? parsed : null;
+        if (double.TryParse(val, NumberStyles.Float, CultureInfo.InvariantCulture, out var dbl) &&
+            double.IsFinite(dbl) && dbl >= 0 && dbl <= long.MaxValue)
             return (long)dbl;
         return null;
     }
@@ -396,9 +511,6 @@ public sealed class OtlpJsonlParser
         return primary + "\n" + secondary;
     }
 
-    private static string? Truncate(string? value, int maxLen)
-    {
-        if (string.IsNullOrEmpty(value) || value.Length <= maxLen) return value;
-        return value[..maxLen] + "...(truncated)";
-    }
+    private static string? Truncate(string? value, int maxLen) =>
+        TextSafety.Truncate(value, maxLen, "...(truncated)");
 }

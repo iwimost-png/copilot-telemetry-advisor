@@ -16,12 +16,22 @@ public static class ConfigurationLoader
 
         var builder = new ConfigurationBuilder()
             .AddJsonFile(Path.Combine(baseDir, "appsettings.json"), optional: true, reloadOnChange: false)
+            .AddJsonFile(Path.Combine(baseDir, "appsettings.Local.json"), optional: true, reloadOnChange: false)
             .AddJsonFile(Path.Combine(cwd, "appsettings.json"), optional: true, reloadOnChange: false)
             .AddJsonFile(Path.Combine(cwd, "appsettings.Local.json"), optional: true, reloadOnChange: false)
             .AddEnvironmentVariables(prefix: "CTA__");
 
         var config = builder.Build();
         var options = new AdvisorOptions();
+        var defaultRawDir = options.Storage.RawDir;
+
+        // Avoid ConfigurationBinder index-merging over pre-populated default lists when explicitly configured
+        var excludedSection = config.GetSection("Advice:ExcludedDirectories");
+        if (excludedSection.Exists())
+        {
+            options.Advice.ExcludedDirectories = [];
+        }
+
         config.Bind(options);
 
         // Apply flat CTA_* overrides (env takes precedence over .env file)
@@ -30,7 +40,7 @@ public static class ConfigurationLoader
         {
             options.Storage.RawDir = rawDir;
         }
-        else
+        else if (string.Equals(options.Storage.RawDir, defaultRawDir, StringComparison.Ordinal))
         {
             var otelOutputPath = GetEnvOrFile("COPILOT_OTEL_OUTPUT_PATH", envVarsFromFile);
             if (!string.IsNullOrWhiteSpace(otelOutputPath))
@@ -82,6 +92,18 @@ public static class ConfigurationLoader
         if (!string.IsNullOrWhiteSpace(azureDeployment))
             options.Advice.AzureOpenAI.Deployment = azureDeployment;
 
+        var cliExe = GetEnvOrFile("CTA_COPILOT_CLI_EXECUTABLE", envVarsFromFile);
+        if (!string.IsNullOrWhiteSpace(cliExe))
+            options.Advice.CopilotCli.Executable = cliExe;
+
+        var cliArgs = GetEnvOrFile("CTA_COPILOT_CLI_ARGUMENTS", envVarsFromFile);
+        if (!string.IsNullOrWhiteSpace(cliArgs))
+            options.Advice.CopilotCli.Arguments = cliArgs;
+
+        var cliTimeoutRaw = GetEnvOrFile("CTA_COPILOT_CLI_TIMEOUT_SECONDS", envVarsFromFile);
+        if (int.TryParse(cliTimeoutRaw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var cliTimeout) && cliTimeout > 0)
+            options.Advice.CopilotCli.TimeoutSeconds = cliTimeout;
+
         return options;
     }
 
@@ -104,6 +126,12 @@ public static class ConfigurationLoader
         {
             var line = rawLine.Trim();
             if (string.IsNullOrEmpty(line) || line.StartsWith('#')) continue;
+
+            if (line.StartsWith("export ", StringComparison.OrdinalIgnoreCase))
+            {
+                line = line["export ".Length..].TrimStart();
+            }
+
             var eqIdx = line.IndexOf('=');
             if (eqIdx <= 0) continue;
 
@@ -114,6 +142,18 @@ public static class ConfigurationLoader
                  (value.StartsWith('\'') && value.EndsWith('\''))))
             {
                 value = value[1..^1];
+            }
+            else
+            {
+                // Strip unquoted inline comments preceded by whitespace (e.g. CTA_RETENTION_DAYS=90 # days)
+                for (int i = 1; i < value.Length; i++)
+                {
+                    if (value[i] == '#' && char.IsWhiteSpace(value[i - 1]))
+                    {
+                        value = value[..i].TrimEnd();
+                        break;
+                    }
+                }
             }
 
             map[key] = value;

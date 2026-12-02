@@ -50,21 +50,31 @@ public sealed class JsonlIngestService
         int spansInserted = 0;
         int spansSkipped = 0;
         int malformedLines = 0;
-        int sessionsUpdated = 0;
+        var touchedSessionIds = new HashSet<string>(StringComparer.Ordinal);
         var warnings = new List<string>();
 
         foreach (var fileInfo in files)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            var fileResult = await IngestFileAsync(fileInfo.FullName, cancellationToken);
+            FileIngestResult fileResult;
+            try
+            {
+                fileResult = await IngestFileAsync(fileInfo.FullName, cancellationToken);
+            }
+            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException or IOException or UnauthorizedAccessException)
+            {
+                warnings.Add($"Skipped '{fileInfo.Name}' due to file access error (possibly rotated or removed during ingest): {ex.Message}");
+                continue;
+            }
+
             if (fileResult.HadNewBytes) filesWithNewData++;
             linesProcessed += fileResult.LinesProcessed;
             spansParsed += fileResult.SpansParsed;
             spansInserted += fileResult.SpansInserted;
             spansSkipped += fileResult.SpansSkipped;
             malformedLines += fileResult.MalformedLines;
-            sessionsUpdated += fileResult.SessionsUpdated;
+            touchedSessionIds.UnionWith(fileResult.TouchedSessionIds);
             warnings.AddRange(fileResult.Warnings);
         }
 
@@ -77,7 +87,7 @@ public sealed class JsonlIngestService
             SpansInserted = spansInserted,
             SpansSkippedDuplicate = spansSkipped,
             MalformedLines = malformedLines,
-            SessionsUpdated = sessionsUpdated,
+            SessionsUpdated = touchedSessionIds.Count,
             Warnings = warnings
         };
     }
@@ -89,30 +99,32 @@ public sealed class JsonlIngestService
         int SpansInserted,
         int SpansSkipped,
         int MalformedLines,
-        int SessionsUpdated,
+        HashSet<string> TouchedSessionIds,
         List<string> Warnings);
 
     private async Task<FileIngestResult> IngestFileAsync(string filePath, CancellationToken cancellationToken)
     {
         var warnings = new List<string>();
+        var touchedSessionIds = new HashSet<string>(StringComparer.Ordinal);
 
         using var fs = new FileStream(
             filePath,
             FileMode.Open,
             FileAccess.Read,
-            FileShare.ReadWrite | FileShare.Delete);
+            FileShare.ReadWrite | FileShare.Delete,
+            bufferSize: 65536);
 
         var fileSize = fs.Length;
         if (fileSize == 0)
         {
-            return new FileIngestResult(false, 0, 0, 0, 0, 0, 0, warnings);
+            return new FileIngestResult(false, 0, 0, 0, 0, 0, touchedSessionIds, warnings);
         }
 
-        var firstLine = ReadFirstCompleteLineBytes(fs);
+        var firstLine = ReadFirstNonEmptyCompleteLineBytes(fs);
         if (firstLine is null)
         {
-            // File is still mid-write on its very first line; wait for newline on next ingest
-            return new FileIngestResult(false, 0, 0, 0, 0, 0, 0, warnings);
+            // File has no complete non-empty line yet (e.g. mid-write on line 1); retry on next ingest
+            return new FileIngestResult(false, 0, 0, 0, 0, 0, touchedSessionIds, warnings);
         }
 
         var firstLineHash = ComputeSha256Hex(firstLine);
@@ -161,31 +173,34 @@ public sealed class JsonlIngestService
                         LastIngestedAtUtc: DateTimeOffset.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", CultureInfo.InvariantCulture)),
                     cancellationToken);
             }
-            return new FileIngestResult(false, 0, 0, 0, 0, 0, 0, warnings);
+            return new FileIngestResult(false, 0, 0, 0, 0, 0, touchedSessionIds, warnings);
         }
 
         fs.Seek(startOffset, SeekOrigin.Begin);
+        var lineReader = new BufferedLineReader(fs, startOffset);
 
+        int batchCommitSize = Math.Max(1, _options.BatchCommitSize);
         int linesProcessed = 0;
         int spansParsed = 0;
         int spansInserted = 0;
         int spansSkipped = 0;
         int malformedLines = 0;
-        int sessionsUpdated = 0;
         long committedOffset = startOffset;
+        long lastCheckpointedOffset = startOffset;
 
-        var pendingBatch = new List<ParsedSpan>(_options.BatchCommitSize);
+        var pendingBatch = new List<ParsedSpan>(batchCommitSize);
 
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            var lineBytes = ReadNextCompleteLineBytes(fs, out var nextOffset);
+            var lineBytes = lineReader.ReadNextCompleteLineBytes(out var nextOffset);
             if (lineBytes is null)
                 break;
 
             committedOffset = nextOffset;
-            var lineText = Encoding.UTF8.GetString(lineBytes).Trim();
+            var stripped = StripUtf8Bom(lineBytes);
+            var lineText = Encoding.UTF8.GetString(stripped).Trim();
             if (string.IsNullOrEmpty(lineText))
                 continue;
 
@@ -202,13 +217,25 @@ public sealed class JsonlIngestService
                 warnings.Add($"Malformed JSON line in '{Path.GetFileName(filePath)}' near byte {committedOffset}: {ex.Message}");
             }
 
-            if (pendingBatch.Count >= _options.BatchCommitSize)
+            if (pendingBatch.Count >= batchCommitSize)
             {
                 var res = await _repository.InsertSpansBatchAsync(pendingBatch, cancellationToken);
                 spansInserted += res.InsertedCount;
                 spansSkipped += res.DuplicateSkippedCount;
-                sessionsUpdated += res.SessionsUpdatedCount;
+                if (res.TouchedSessionIds is not null)
+                    touchedSessionIds.UnionWith(res.TouchedSessionIds);
                 pendingBatch.Clear();
+
+                await _repository.UpsertIngestFileStateAsync(
+                    new IngestFileState(
+                        FilePath: filePath,
+                        FirstLineSha256: firstLineHash,
+                        LastByteOffset: committedOffset,
+                        LastFileSize: Math.Max(fs.Length, committedOffset),
+                        IngestedSpanCount: priorSpanCount + spansInserted,
+                        LastIngestedAtUtc: DateTimeOffset.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", CultureInfo.InvariantCulture)),
+                    cancellationToken);
+                lastCheckpointedOffset = committedOffset;
             }
         }
 
@@ -217,19 +244,23 @@ public sealed class JsonlIngestService
             var res = await _repository.InsertSpansBatchAsync(pendingBatch, cancellationToken);
             spansInserted += res.InsertedCount;
             spansSkipped += res.DuplicateSkippedCount;
-            sessionsUpdated += res.SessionsUpdatedCount;
+            if (res.TouchedSessionIds is not null)
+                touchedSessionIds.UnionWith(res.TouchedSessionIds);
             pendingBatch.Clear();
         }
 
-        await _repository.UpsertIngestFileStateAsync(
-            new IngestFileState(
-                FilePath: filePath,
-                FirstLineSha256: firstLineHash,
-                LastByteOffset: committedOffset,
-                LastFileSize: fileSize,
-                IngestedSpanCount: priorSpanCount + spansInserted,
-                LastIngestedAtUtc: DateTimeOffset.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", CultureInfo.InvariantCulture)),
-            cancellationToken);
+        if (committedOffset > lastCheckpointedOffset || existingState is null)
+        {
+            await _repository.UpsertIngestFileStateAsync(
+                new IngestFileState(
+                    FilePath: filePath,
+                    FirstLineSha256: firstLineHash,
+                    LastByteOffset: committedOffset,
+                    LastFileSize: Math.Max(fs.Length, committedOffset),
+                    IngestedSpanCount: priorSpanCount + spansInserted,
+                    LastIngestedAtUtc: DateTimeOffset.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", CultureInfo.InvariantCulture)),
+                cancellationToken);
+        }
 
         return new FileIngestResult(
             HadNewBytes: committedOffset > startOffset,
@@ -238,52 +269,124 @@ public sealed class JsonlIngestService
             SpansInserted: spansInserted,
             SpansSkipped: spansSkipped,
             MalformedLines: malformedLines,
-            SessionsUpdated: sessionsUpdated,
+            TouchedSessionIds: touchedSessionIds,
             Warnings: warnings);
     }
 
     /// <summary>
-    /// Reads up to the first '\n' byte so we never hash a partial line.
+    /// Reads the first non-empty '\n'-terminated line so we never hash a partial or blank line.
     /// </summary>
-    private static byte[]? ReadFirstCompleteLineBytes(FileStream fs)
+    private static byte[]? ReadFirstNonEmptyCompleteLineBytes(FileStream fs)
     {
         fs.Seek(0, SeekOrigin.Begin);
-        return ReadNextCompleteLineBytes(fs, out _);
+        var reader = new BufferedLineReader(fs, 0);
+        while (true)
+        {
+            var line = reader.ReadNextCompleteLineBytes(out _);
+            if (line is null)
+                return null;
+
+            var stripped = StripUtf8Bom(line);
+            if (!IsAllAsciiWhitespace(stripped))
+                return stripped.ToArray();
+        }
     }
 
-    /// <summary>
-    /// Reads the next complete '\n'-terminated line from current stream position.
-    /// Returns null if EOF is reached before encountering '\n' (leaves partial line uncommitted).
-    /// </summary>
-    private static byte[]? ReadNextCompleteLineBytes(FileStream fs, out long endOffset)
+    private static ReadOnlySpan<byte> StripUtf8Bom(byte[] bytes)
     {
-        endOffset = fs.Position;
-        using var ms = new MemoryStream(4096);
-        int b;
-        while ((b = fs.ReadByte()) != -1)
+        ReadOnlySpan<byte> span = bytes;
+        if (span.Length >= 3 && span[0] == 0xEF && span[1] == 0xBB && span[2] == 0xBF)
         {
-            if (b == '\n')
-            {
-                endOffset = fs.Position;
-                var bytes = ms.ToArray();
-                // Strip trailing '\r' if CRLF
-                if (bytes.Length > 0 && bytes[^1] == '\r')
-                {
-                    return bytes[..^1];
-                }
-                return bytes;
-            }
-            ms.WriteByte((byte)b);
+            return span[3..];
         }
+        return span;
+    }
 
-        // Reached EOF without '\n' — incomplete line; roll back position
-        fs.Seek(endOffset, SeekOrigin.Begin);
-        return null;
+    private static bool IsAllAsciiWhitespace(ReadOnlySpan<byte> span)
+    {
+        foreach (var b in span)
+        {
+            if (b is not ((byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n'))
+                return false;
+        }
+        return true;
     }
 
     private static string ComputeSha256Hex(byte[] data)
     {
         var hash = SHA256.HashData(data);
         return Convert.ToHexString(hash).ToLowerInvariant();
+    }
+
+    /// <summary>
+    /// Buffered '\n'-delimited line reader that tracks exact byte offsets in the underlying FileStream
+    /// and leaves any trailing incomplete line uncommitted.
+    /// </summary>
+    private sealed class BufferedLineReader
+    {
+        private readonly FileStream _fs;
+        private readonly byte[] _buffer = new byte[65536];
+        private readonly MemoryStream _lineBuffer = new(4096);
+        private int _bufPos;
+        private int _bufLen;
+        private long _currentOffset;
+
+        public BufferedLineReader(FileStream fs, long startOffset)
+        {
+            _fs = fs;
+            _currentOffset = startOffset;
+        }
+
+        public byte[]? ReadNextCompleteLineBytes(out long endOffset)
+        {
+            _lineBuffer.SetLength(0);
+            long lineStartOffset = _currentOffset;
+
+            while (true)
+            {
+                if (_bufPos >= _bufLen)
+                {
+                    _bufLen = _fs.Read(_buffer, 0, _buffer.Length);
+                    _bufPos = 0;
+                    if (_bufLen == 0)
+                    {
+                        endOffset = lineStartOffset;
+                        return null;
+                    }
+                }
+
+                var span = _buffer.AsSpan(_bufPos, _bufLen - _bufPos);
+                int nlIdx = span.IndexOf((byte)'\n');
+                if (nlIdx >= 0)
+                {
+                    if (nlIdx > 0)
+                    {
+                        _lineBuffer.Write(_buffer, _bufPos, nlIdx);
+                    }
+
+                    _bufPos += nlIdx + 1;
+                    _currentOffset += nlIdx + 1;
+                    endOffset = _currentOffset;
+
+                    int len = (int)_lineBuffer.Length;
+                    var raw = _lineBuffer.GetBuffer();
+                    if (len > 0 && raw[len - 1] == '\r')
+                    {
+                        len--;
+                    }
+
+                    var result = new byte[len];
+                    if (len > 0)
+                    {
+                        Buffer.BlockCopy(raw, 0, result, 0, len);
+                    }
+                    return result;
+                }
+
+                _lineBuffer.Write(_buffer, _bufPos, _bufLen - _bufPos);
+                _currentOffset += _bufLen - _bufPos;
+                _bufPos = _bufLen;
+            }
+        }
     }
 }

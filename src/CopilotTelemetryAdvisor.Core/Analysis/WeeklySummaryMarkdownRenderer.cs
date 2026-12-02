@@ -35,6 +35,10 @@ public static class WeeklySummaryMarkdownRenderer
             sb.AppendLine(string.Create(inv, $"| 総キャッシュ作成トークン数 | {o.TotalCacheCreationInputTokens:N0} |"));
         }
         sb.AppendLine(string.Create(inv, $"| **加重キャッシュヒット率** | **{o.WeightedCacheHitRatePct:F2}%** |"));
+        if (o.TotalChatDurationMs > 0)
+        {
+            sb.AppendLine(string.Create(inv, $"| 平均 `chat` 応答レイテンシ | {o.AvgChatLatencyMs:N1} ms |"));
+        }
         sb.AppendLine();
 
         sb.AppendLine("## 2. モデル別利用状況");
@@ -45,17 +49,32 @@ public static class WeeklySummaryMarkdownRenderer
         }
         else
         {
-            sb.AppendLine("| モデル | 区分 | ターン数 | セッション数 | 入力トークン | 出力トークン | キャッシュ読込 | 加重キャッシュ率 | 平均入力/ターン |");
-            sb.AppendLine("| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
+            sb.AppendLine("| モデル | 区分 | ターン数 | セッション数 | 入力トークン | 出力トークン | キャッシュ読込 | 加重キャッシュ率 | 平均入力/ターン | 平均応答(ms) | P95応答(ms) |");
+            sb.AppendLine("| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
             foreach (var m in report.Models)
             {
                 var safeModel = TextSafety.FormatInlineCode(TextSafety.EscapeMarkdownTableCell(m.Model));
                 var safeTier = TextSafety.EscapeMarkdownTableCell(m.Tier);
                 sb.AppendLine(string.Create(inv,
-                    $"| {safeModel} | {safeTier} | {m.ChatTurns:N0} | {m.SessionCount:N0} | {m.InputTokens:N0} | {m.OutputTokens:N0} | {m.CacheReadInputTokens:N0} | {m.WeightedCacheHitRatePct:F2}% | {m.AvgInputTokensPerTurn:N1} |"));
+                    $"| {safeModel} | {safeTier} | {m.ChatTurns:N0} | {m.SessionCount:N0} | {m.InputTokens:N0} | {m.OutputTokens:N0} | {m.CacheReadInputTokens:N0} | {m.WeightedCacheHitRatePct:F2}% | {m.AvgInputTokensPerTurn:N1} | {m.AvgLatencyMs:N1} | {m.P95LatencyMs:N0} |"));
             }
         }
         sb.AppendLine();
+
+        if (report.Clients is { Count: > 0 })
+        {
+            sb.AppendLine("### クライアント別利用状況");
+            sb.AppendLine();
+            sb.AppendLine("| クライアント | セッション数 | `chat` ターン数 | ツール呼出 / エラー | 入力トークン | 加重キャッシュ率 |");
+            sb.AppendLine("| :--- | ---: | ---: | ---: | ---: | ---: |");
+            foreach (var c in report.Clients)
+            {
+                var safeClient = TextSafety.FormatInlineCode(TextSafety.EscapeMarkdownTableCell(c.SourceClient));
+                sb.AppendLine(string.Create(inv,
+                    $"| {safeClient} | {c.SessionCount:N0} | {c.ChatTurns:N0} | {c.ToolCalls:N0} / {c.ToolErrors:N0} | {c.InputTokens:N0} | {c.WeightedCacheHitRatePct:F2}% |"));
+            }
+            sb.AppendLine();
+        }
 
         sb.AppendLine("## 3. エラー発生ツール上位");
         sb.AppendLine();

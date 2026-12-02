@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -37,6 +38,8 @@ public sealed class JsonlIngestService
         // Order rotated archive files first (by last write time ascending), active traces.jsonl last
         var files = Directory.EnumerateFiles(fullDir, "*.jsonl", SearchOption.TopDirectoryOnly)
             .Concat(Directory.EnumerateFiles(fullDir, "*.json", SearchOption.TopDirectoryOnly))
+            .Concat(Directory.EnumerateFiles(fullDir, "*.jsonl.gz", SearchOption.TopDirectoryOnly))
+            .Concat(Directory.EnumerateFiles(fullDir, "*.json.gz", SearchOption.TopDirectoryOnly))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .Select(p => new FileInfo(p))
             .OrderBy(fi => fi.Name.Equals("traces.jsonl", StringComparison.OrdinalIgnoreCase) ? 1 : 0)
@@ -60,11 +63,13 @@ public sealed class JsonlIngestService
             FileIngestResult fileResult;
             try
             {
-                fileResult = await IngestFileAsync(fileInfo.FullName, cancellationToken);
+                fileResult = fileInfo.Name.EndsWith(".gz", StringComparison.OrdinalIgnoreCase)
+                    ? await IngestGzipFileAsync(fileInfo.FullName, cancellationToken)
+                    : await IngestFileAsync(fileInfo.FullName, cancellationToken);
             }
-            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException or IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException or IOException or UnauthorizedAccessException or InvalidDataException)
             {
-                warnings.Add($"Skipped '{fileInfo.Name}' due to file access error (possibly rotated or removed during ingest): {ex.Message}");
+                warnings.Add($"Skipped '{fileInfo.Name}' due to file access/archive error (possibly rotated, compressed, or removed during ingest): {ex.Message}");
                 continue;
             }
 
@@ -101,6 +106,143 @@ public sealed class JsonlIngestService
         int MalformedLines,
         HashSet<string> TouchedSessionIds,
         List<string> Warnings);
+
+    private async Task<FileIngestResult> IngestGzipFileAsync(string filePath, CancellationToken cancellationToken)
+    {
+        var warnings = new List<string>();
+        var touchedSessionIds = new HashSet<string>(StringComparer.Ordinal);
+
+        using var fs = new FileStream(
+            filePath,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.ReadWrite | FileShare.Delete,
+            bufferSize: 65536);
+
+        var compressedSize = fs.Length;
+        if (compressedSize == 0)
+        {
+            return new FileIngestResult(false, 0, 0, 0, 0, 0, touchedSessionIds, warnings);
+        }
+
+        var existingState = await _repository.GetIngestFileStateAsync(filePath, cancellationToken);
+        if (existingState is not null && existingState.LastFileSize == compressedSize && existingState.LastByteOffset > 0)
+        {
+            return new FileIngestResult(false, 0, 0, 0, 0, 0, touchedSessionIds, warnings);
+        }
+
+        using var gzip = new GZipStream(fs, CompressionMode.Decompress, leaveOpen: true);
+        var lineReader = new BufferedLineReader(gzip, startOffset: 0);
+
+        int batchCommitSize = Math.Max(1, _options.BatchCommitSize);
+        int linesProcessed = 0;
+        int spansParsed = 0;
+        int spansInserted = 0;
+        int spansSkipped = 0;
+        int malformedLines = 0;
+        long committedOffset = 0;
+        long skipBeforeOffset = 0;
+        int priorSpanCount = existingState?.IngestedSpanCount ?? 0;
+        string? firstLineHash = null;
+        bool rotatedChecked = false;
+
+        var pendingBatch = new List<ParsedSpan>(batchCommitSize);
+
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var lineBytes = lineReader.ReadNextCompleteLineBytes(out var nextOffset, allowEofWithoutNewline: true);
+            if (lineBytes is null)
+                break;
+
+            committedOffset = nextOffset;
+            if (IsAllAsciiWhitespace(StripUtf8Bom(lineBytes)))
+                continue;
+
+            if (!rotatedChecked)
+            {
+                rotatedChecked = true;
+                firstLineHash = ComputeSha256Hex(StripUtf8Bom(lineBytes).ToArray());
+                if (existingState is not null && existingState.FirstLineSha256 == firstLineHash)
+                {
+                    skipBeforeOffset = existingState.LastByteOffset;
+                }
+                else if (existingState is null)
+                {
+                    var rotatedMatch = await _repository.FindIngestFileByHashAsync(firstLineHash, cancellationToken);
+                    if (rotatedMatch is not null)
+                    {
+                        skipBeforeOffset = rotatedMatch.LastByteOffset;
+                        priorSpanCount = rotatedMatch.IngestedSpanCount;
+                    }
+                }
+            }
+
+            if (committedOffset <= skipBeforeOffset)
+                continue;
+
+            var lineText = Encoding.UTF8.GetString(StripUtf8Bom(lineBytes)).Trim();
+            if (string.IsNullOrEmpty(lineText))
+                continue;
+
+            linesProcessed++;
+            try
+            {
+                var parsed = _parser.ParseLine(lineText);
+                spansParsed += parsed.Count;
+                pendingBatch.AddRange(parsed);
+            }
+            catch (JsonException ex)
+            {
+                malformedLines++;
+                warnings.Add($"Malformed JSON line in '{Path.GetFileName(filePath)}' near decompressed byte {committedOffset}: {ex.Message}");
+            }
+
+            if (pendingBatch.Count >= batchCommitSize)
+            {
+                var res = await _repository.InsertSpansBatchAsync(pendingBatch, cancellationToken);
+                spansInserted += res.InsertedCount;
+                spansSkipped += res.DuplicateSkippedCount;
+                if (res.TouchedSessionIds is not null)
+                    touchedSessionIds.UnionWith(res.TouchedSessionIds);
+                pendingBatch.Clear();
+            }
+        }
+
+        if (pendingBatch.Count > 0)
+        {
+            var res = await _repository.InsertSpansBatchAsync(pendingBatch, cancellationToken);
+            spansInserted += res.InsertedCount;
+            spansSkipped += res.DuplicateSkippedCount;
+            if (res.TouchedSessionIds is not null)
+                touchedSessionIds.UnionWith(res.TouchedSessionIds);
+            pendingBatch.Clear();
+        }
+
+        if (firstLineHash is not null)
+        {
+            await _repository.UpsertIngestFileStateAsync(
+                new IngestFileState(
+                    FilePath: filePath,
+                    FirstLineSha256: firstLineHash,
+                    LastByteOffset: committedOffset,
+                    LastFileSize: compressedSize,
+                    IngestedSpanCount: priorSpanCount + spansInserted,
+                    LastIngestedAtUtc: DateTimeOffset.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", CultureInfo.InvariantCulture)),
+                cancellationToken);
+        }
+
+        return new FileIngestResult(
+            HadNewBytes: committedOffset > skipBeforeOffset && firstLineHash is not null,
+            LinesProcessed: linesProcessed,
+            SpansParsed: spansParsed,
+            SpansInserted: spansInserted,
+            SpansSkipped: spansSkipped,
+            MalformedLines: malformedLines,
+            TouchedSessionIds: touchedSessionIds,
+            Warnings: warnings);
+    }
 
     private async Task<FileIngestResult> IngestFileAsync(string filePath, CancellationToken cancellationToken)
     {
@@ -319,25 +461,25 @@ public sealed class JsonlIngestService
     }
 
     /// <summary>
-    /// Buffered '\n'-delimited line reader that tracks exact byte offsets in the underlying FileStream
-    /// and leaves any trailing incomplete line uncommitted.
+    /// Buffered '\n'-delimited line reader that tracks exact byte offsets in the underlying Stream
+    /// and leaves any trailing incomplete line uncommitted (unless allowEofWithoutNewline is set for closed archives).
     /// </summary>
     private sealed class BufferedLineReader
     {
-        private readonly FileStream _fs;
+        private readonly Stream _stream;
         private readonly byte[] _buffer = new byte[65536];
         private readonly MemoryStream _lineBuffer = new(4096);
         private int _bufPos;
         private int _bufLen;
         private long _currentOffset;
 
-        public BufferedLineReader(FileStream fs, long startOffset)
+        public BufferedLineReader(Stream stream, long startOffset)
         {
-            _fs = fs;
+            _stream = stream;
             _currentOffset = startOffset;
         }
 
-        public byte[]? ReadNextCompleteLineBytes(out long endOffset)
+        public byte[]? ReadNextCompleteLineBytes(out long endOffset, bool allowEofWithoutNewline = false)
         {
             _lineBuffer.SetLength(0);
             long lineStartOffset = _currentOffset;
@@ -346,10 +488,16 @@ public sealed class JsonlIngestService
             {
                 if (_bufPos >= _bufLen)
                 {
-                    _bufLen = _fs.Read(_buffer, 0, _buffer.Length);
+                    _bufLen = _stream.Read(_buffer, 0, _buffer.Length);
                     _bufPos = 0;
                     if (_bufLen == 0)
                     {
+                        if (allowEofWithoutNewline && _lineBuffer.Length > 0)
+                        {
+                            endOffset = _currentOffset;
+                            return CopyTrimmedCr(_lineBuffer);
+                        }
+
                         endOffset = lineStartOffset;
                         return null;
                     }
@@ -367,26 +515,30 @@ public sealed class JsonlIngestService
                     _bufPos += nlIdx + 1;
                     _currentOffset += nlIdx + 1;
                     endOffset = _currentOffset;
-
-                    int len = (int)_lineBuffer.Length;
-                    var raw = _lineBuffer.GetBuffer();
-                    if (len > 0 && raw[len - 1] == '\r')
-                    {
-                        len--;
-                    }
-
-                    var result = new byte[len];
-                    if (len > 0)
-                    {
-                        Buffer.BlockCopy(raw, 0, result, 0, len);
-                    }
-                    return result;
+                    return CopyTrimmedCr(_lineBuffer);
                 }
 
                 _lineBuffer.Write(_buffer, _bufPos, _bufLen - _bufPos);
                 _currentOffset += _bufLen - _bufPos;
                 _bufPos = _bufLen;
             }
+        }
+
+        private static byte[] CopyTrimmedCr(MemoryStream lineBuffer)
+        {
+            int len = (int)lineBuffer.Length;
+            var raw = lineBuffer.GetBuffer();
+            if (len > 0 && raw[len - 1] == '\r')
+            {
+                len--;
+            }
+
+            var result = new byte[len];
+            if (len > 0)
+            {
+                Buffer.BlockCopy(raw, 0, result, 0, len);
+            }
+            return result;
         }
     }
 }

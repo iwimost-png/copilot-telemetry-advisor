@@ -473,4 +473,220 @@ public sealed class IngestAndStorageTests : IDisposable
         Assert.Equal("sess-match-both", multiShortHits[0].SessionId);
         Assert.Equal("like-fallback", multiShortHits[0].SearchMode);
     }
+
+    [Fact]
+    public void SecretRedactor_RedactsAllSensitivePatterns_AndPreservesBenignText()
+    {
+        // Construct synthetic test tokens dynamically so static secret scanners do not flag test fixtures
+        var pemHeader = "-----BEGIN " + "RSA PRIVATE KEY-----";
+        var pemFooter = "-----END " + "RSA PRIVATE KEY-----";
+        var ghClassic = "ghp" + "_DummyTestToken1234567890abcdef1234";
+        var ghFineGrained = "github_pat" + "_11DUMMY000000000000000_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+        var openAiKey = "sk-proj" + "-DummyOpenAiKey1234567890abcdef1234";
+        var awsKey = "AKIA" + "IOSFODNN7DUMMY99";
+        var gcpKey = "AIza" + "SyDummyGoogleKey1234567890abcdef123";
+        var slackTok = "xoxb" + "-1234567890-1234567890-AbCdEfGhIjKlMnOpQrStUvWx";
+
+        var input = $"""
+            Guide: task-implementation-guide-v2
+            Benign URL: https://example.com:8080/foo?email=a@b.com
+            {pemHeader}
+            MIIEpAIBAAKCAQEA1234567890SECRETKEYDATA
+            {pemFooter}
+            GH1: {ghClassic}
+            GH2: {ghFineGrained}
+            SK: {openAiKey}
+            AWS: {awsKey}
+            GCP: {gcpKey}
+            Slack: {slackTok}
+            Auth1: Bearer eyJhbGci.dummy.sig
+            Auth2: Basic dXNlcjpzdXBlcnNlY3JldA==
+            ConnUrl: postgres://appuser:UrlDummySecret789!@db.local:5432/app
+            SasUrl: https://acct.blob.core.windows.net/c/f?sv=2022-11-02&sig=AbCdEfGhIjKlMnOpQrStUvWxYz%2B123%3D&se=2026-12-31
+            KV1: Password=SuperSecretDummyPass123!
+            KV2: ApiKey="QuotedDummySecret456!"
+            KV3: secret_key='SingleQuoted789!'
+            Json1: {"{"}"password": "JsonSecret000"{"}"}
+            Json2: {"{"}\"api_key\":\"EscapedJsonSecret999\"{"}"}
+            """;
+
+        var redacted = CopilotTelemetryAdvisor.Core.Security.SecretRedactor.RedactNonNull(input);
+
+        var forbidden = new[]
+        {
+            "MIIEpAIBAAKCAQEA1234567890SECRETKEYDATA",
+            ghClassic,
+            ghFineGrained,
+            openAiKey,
+            awsKey,
+            gcpKey,
+            slackTok,
+            "eyJhbGci.dummy.sig",
+            "dXNlcjpzdXBlcnNlY3JldA==",
+            "UrlDummySecret789!",
+            "AbCdEfGhIjKlMnOpQrStUvWxYz%2B123%3D",
+            "SuperSecretDummyPass123!",
+            "QuotedDummySecret456!",
+            "SingleQuoted789!",
+            "JsonSecret000",
+            "EscapedJsonSecret999"
+        };
+
+        foreach (var secret in forbidden)
+        {
+            Assert.DoesNotContain(secret, redacted);
+        }
+
+        Assert.Contains("task-implementation-guide-v2", redacted);
+        Assert.Contains("https://example.com:8080/foo?email=a@b.com", redacted);
+        Assert.Contains("postgres://[REDACTED]@db.local:5432/app", redacted);
+        Assert.Contains("&sig=[REDACTED]&se=2026-12-31", redacted);
+        Assert.Contains("ApiKey=\"[REDACTED]\"", redacted);
+        Assert.Contains("secret_key='[REDACTED]'", redacted);
+        Assert.Contains("{\"password\": \"[REDACTED]\"}", redacted);
+        Assert.Contains("\\\"api_key\\\":\\\"[REDACTED]\\\"", redacted);
+    }
+
+    [Fact]
+    public async Task Ingest_AppliesDefenseInDepthRedaction_BeforePersistingToSqlite()
+    {
+        var repo = new TelemetryRepository(_dbPath);
+        var ingest = new JsonlIngestService(repo);
+        var now = DateTimeOffset.UtcNow;
+
+        var rawGhToken = "ghp" + "_RawLeakedToken1234567890abcdef12";
+        var rawOpenAiKey = "sk-proj" + "-LeakedOpenAiKey1234567890abcdef";
+        var rawLine = TestOtlpFactory.BuildOtlpLine(
+            TestOtlpFactory.MakeSpan(
+                "trSec1", "spSec1", null, "sess-sec", "chat", "chat", now.AddMinutes(-2),
+                model: "gpt-4.1", inputTokens: 1000, outputTokens: 100, cacheReadTokens: 0,
+                inputMessages: $"Use token {rawGhToken} and https://acct.blob.core.windows.net/c?sig=AbCdEfGhIjKlMnOpQrStUvWxYz",
+                outputMessages: "Configured Password=VerySecretValue123!",
+                statusMessage: $"Auth failed for {rawOpenAiKey}"));
+
+        await File.WriteAllTextAsync(Path.Combine(_rawDir, "traces.jsonl"), rawLine + "\n", new UTF8Encoding(false));
+        var summary = await ingest.IngestDirectoryAsync(_rawDir);
+        Assert.Equal(1, summary.SpansInserted);
+
+        await using var conn = await repo.OpenConnectionAsync();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT input_messages, output_messages, status_message FROM spans WHERE span_id = 'spSec1';";
+        await using var reader = await cmd.ExecuteReaderAsync();
+        Assert.True(await reader.ReadAsync());
+        var inMsg = reader.GetString(0);
+        var outMsg = reader.GetString(1);
+        var statusMsg = reader.GetString(2);
+
+        Assert.DoesNotContain(rawGhToken, inMsg);
+        Assert.DoesNotContain("AbCdEfGhIjKlMnOpQrStUvWxYz", inMsg);
+        Assert.Contains("[REDACTED]", inMsg);
+        Assert.DoesNotContain("VerySecretValue123!", outMsg);
+        Assert.Contains("Password=[REDACTED]", outMsg);
+        Assert.DoesNotContain(rawOpenAiKey, statusMsg);
+        Assert.Contains("[REDACTED]", statusMsg);
+    }
+
+    [Fact]
+    public async Task Ingest_SupportsGzipJsonlArchives_AndIsIdempotent()
+    {
+        var repo = new TelemetryRepository(_dbPath);
+        var ingest = new JsonlIngestService(repo);
+        var now = DateTimeOffset.UtcNow;
+
+        var line1 = TestOtlpFactory.BuildOtlpLine(
+            TestOtlpFactory.MakeSpan("trGz1", "spGz1", null, "sess-gz", "chat", "chat", now.AddMinutes(-5),
+                model: "claude-sonnet-4", inputTokens: 2000, outputTokens: 300, cacheReadTokens: 1000,
+                inputMessages: "圧縮アーカイブ取り込み検証"));
+        var line2 = TestOtlpFactory.BuildOtlpLine(
+            TestOtlpFactory.MakeSpan("trGz2", "spGz2", null, "sess-gz", "chat", "chat", now.AddMinutes(-4),
+                model: "claude-sonnet-4", inputTokens: 3000, outputTokens: 400, cacheReadTokens: 2500,
+                inputMessages: "二行目アーカイブ"));
+
+        // Write valid gzipped JSONL without trailing newline on last line (tests EOF handling in archives)
+        var gzPath = Path.Combine(_rawDir, "traces-2026-12-01.jsonl.gz");
+        await using (var fs = File.Create(gzPath))
+        await using (var gz = new System.IO.Compression.GZipStream(fs, System.IO.Compression.CompressionLevel.Optimal))
+        await using (var writer = new StreamWriter(gz, new UTF8Encoding(false)))
+        {
+            await writer.WriteAsync(line1 + "\n" + line2);
+        }
+
+        // Write a corrupt gzip file to ensure ingestion warns and continues cleanly
+        var corruptGzPath = Path.Combine(_rawDir, "corrupt-archive.jsonl.gz");
+        await File.WriteAllBytesAsync(corruptGzPath, [0x00, 0x01, 0x02, 0x03]);
+
+        var first = await ingest.IngestDirectoryAsync(_rawDir);
+        Assert.Equal(2, first.FilesScanned);
+        Assert.Equal(2, first.SpansInserted);
+        Assert.Equal(0, first.SpansSkippedDuplicate);
+        Assert.Contains(first.Warnings, w => w.Contains("corrupt-archive.jsonl.gz"));
+
+        // Remove corrupt file and re-run -> valid gzip archive is skipped without re-inserting
+        File.Delete(corruptGzPath);
+        var second = await ingest.IngestDirectoryAsync(_rawDir);
+        Assert.Equal(1, second.FilesScanned);
+        Assert.Equal(0, second.FilesWithNewData);
+        Assert.Equal(0, second.SpansInserted);
+        Assert.Equal(0, second.SpansSkippedDuplicate);
+
+        var hits = await repo.SearchMessagesAsync("圧縮アーカイブ", 10);
+        Assert.Single(hits);
+    }
+
+    [Fact]
+    public async Task Repository_GetDatabaseStats_AndFilteredSearch_ReturnAccurateResults()
+    {
+        var repo = new TelemetryRepository(_dbPath);
+        var ingest = new JsonlIngestService(repo);
+        var t1 = new DateTimeOffset(2026, 11, 28, 10, 0, 0, TimeSpan.Zero);
+        var t2 = new DateTimeOffset(2026, 12, 2, 10, 0, 0, TimeSpan.Zero);
+
+        var line1 = TestOtlpFactory.BuildOtlpLine(
+            TestOtlpFactory.MakeSpan("trSt1", "spSt1", null, "sess-alpha", "chat", "chat", t1,
+                model: "claude-sonnet-4", inputTokens: 10_000, outputTokens: 500, cacheReadTokens: 8_000,
+                inputMessages: "ビルド失敗の原因分析"),
+            TestOtlpFactory.MakeSpan("trSt1", "spSt2", "spSt1", "sess-alpha", "execute_tool", "execute_tool", t1.AddSeconds(2),
+                toolName: "run_in_terminal", isError: true, statusMessage: "ビルド失敗 exit code 1"));
+
+        var line2 = TestOtlpFactory.BuildOtlpLine(
+            TestOtlpFactory.MakeSpan("trSt2", "spSt3", null, "sess-beta", "chat", "chat", t2,
+                model: "gpt-4.1-mini", inputTokens: 10_000, outputTokens: 200, cacheReadTokens: 2_000,
+                inputMessages: "ビルド失敗の別セッション調査"));
+
+        await File.WriteAllTextAsync(Path.Combine(_rawDir, "traces.jsonl"), line1 + "\n" + line2 + "\n", new UTF8Encoding(false));
+        await ingest.IngestDirectoryAsync(_rawDir);
+
+        var stats = await repo.GetDatabaseStatsAsync();
+        Assert.Equal("wal", stats.JournalMode.ToLowerInvariant());
+        Assert.Equal(1, stats.TrackedIngestFiles);
+        Assert.Equal(2, stats.TotalSessions);
+        Assert.Equal(3, stats.TotalSpans);
+        Assert.Equal(2, stats.TotalChatSpans);
+        Assert.Equal(1, stats.TotalToolCalls);
+        Assert.Equal(1, stats.TotalToolErrors);
+        Assert.Equal(20_000, stats.TotalChatInputTokens);
+        Assert.Equal(10_000, stats.TotalChatCacheReadTokens);
+        Assert.Equal(50.0, stats.WeightedCacheHitRatePct);
+        Assert.Single(stats.Clients);
+        Assert.Equal(2, stats.TopModels.Count);
+
+        // Filtered search by session
+        var bySession = await repo.SearchMessagesAsync("ビルド失敗", 20, new Core.Models.SearchFilter { SessionId = "sess-beta" });
+        Assert.Single(bySession);
+        Assert.Equal("sess-beta", bySession[0].SessionId);
+
+        // Filtered search by operation
+        var byOp = await repo.SearchMessagesAsync("ビルド失敗", 20, new Core.Models.SearchFilter { OperationName = "execute_tool" });
+        Assert.Single(byOp);
+        Assert.Equal("execute_tool", byOp[0].OperationName);
+
+        // Filtered search by date range
+        var byDate = await repo.SearchMessagesAsync("ビルド失敗", 20, new Core.Models.SearchFilter
+        {
+            FromUtc = new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.Zero),
+            ToUtc = new DateTimeOffset(2026, 12, 3, 0, 0, 0, TimeSpan.Zero)
+        });
+        Assert.Single(byDate);
+        Assert.Equal("sess-beta", byDate[0].SessionId);
+    }
 }

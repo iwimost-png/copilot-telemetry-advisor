@@ -1,4 +1,6 @@
+using System.ClientModel;
 using System.Globalization;
+using System.Net.Http;
 using System.Text;
 using CopilotTelemetryAdvisor.Core.Models;
 using CopilotTelemetryAdvisor.Core.Options;
@@ -19,13 +21,18 @@ public sealed class ImprovementAdvisorService
 {
     private readonly IChatClient? _chatClient;
     private readonly AdviceOptions _options;
+    private readonly Action<string>? _onWarning;
     private readonly CopilotAssetScanner _scanner;
     private readonly AdvicePromptBuilder _promptBuilder;
 
-    public ImprovementAdvisorService(IChatClient? chatClient, AdviceOptions? options = null)
+    public ImprovementAdvisorService(
+        IChatClient? chatClient,
+        AdviceOptions? options = null,
+        Action<string>? onWarning = null)
     {
         _chatClient = chatClient;
         _options = options ?? new AdviceOptions();
+        _onWarning = onWarning;
         _scanner = new CopilotAssetScanner(_options);
         _promptBuilder = new AdvicePromptBuilder(_options);
     }
@@ -67,7 +74,7 @@ public sealed class ImprovementAdvisorService
             chatOptions.Temperature = _options.Temperature.Value;
         }
 
-        var response = await _chatClient.GetResponseAsync(messages, chatOptions, cancellationToken);
+        var response = await GetResponseWithRetryAsync(messages, chatOptions, cancellationToken);
         var llmBody = (response.Text ?? string.Empty).Trim();
         if (string.IsNullOrEmpty(llmBody))
         {
@@ -86,6 +93,182 @@ public sealed class ImprovementAdvisorService
             ModelName: modelName,
             LlmInputTokens: llmIn,
             LlmOutputTokens: llmOut);
+    }
+
+    private async Task<ChatResponse> GetResponseWithRetryAsync(
+        IList<ChatMessage> messages,
+        ChatOptions chatOptions,
+        CancellationToken cancellationToken)
+    {
+        int maxRetries = Math.Clamp(_options.MaxRetries, 0, 10);
+        int maxAttempts = maxRetries + 1;
+        int timeoutSeconds = _options.RequestTimeoutSeconds;
+        int baseDelayMs = Math.Max(0, _options.RetryBaseDelayMs);
+
+        for (int attempt = 0; attempt < maxAttempts; attempt++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            using var attemptCts = timeoutSeconds > 0
+                ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken)
+                : null;
+            if (attemptCts is not null)
+            {
+                attemptCts.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
+            }
+
+            var attemptCt = attemptCts?.Token ?? cancellationToken;
+
+            try
+            {
+                return await _chatClient!.GetResponseAsync(messages, chatOptions, attemptCt);
+            }
+            catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested && attemptCts is { IsCancellationRequested: true })
+            {
+                if (attempt >= maxRetries)
+                {
+                    throw new TimeoutException(
+                        $"LLM request timed out after {timeoutSeconds}s (attempts={attempt + 1}).",
+                        ex);
+                }
+
+                await DelayBeforeRetryAsync(attempt, maxAttempts, baseDelayMs, retryAfterMs: null, $"timeout after {timeoutSeconds}s", cancellationToken);
+            }
+            catch (Exception ex) when (attempt < maxRetries && TryClassifyTransientError(ex, cancellationToken, out var reason, out var retryAfterMs))
+            {
+                await DelayBeforeRetryAsync(attempt, maxAttempts, baseDelayMs, retryAfterMs, reason, cancellationToken);
+            }
+        }
+
+        // Unreachable because the final attempt either returns or throws without being caught for retry.
+        throw new InvalidOperationException("LLM request retry loop terminated unexpectedly.");
+    }
+
+    private async Task DelayBeforeRetryAsync(
+        int attempt,
+        int maxAttempts,
+        int baseDelayMs,
+        int? retryAfterMs,
+        string reason,
+        CancellationToken cancellationToken)
+    {
+        int delayMs = 0;
+        if (baseDelayMs > 0)
+        {
+            long expMs = (long)baseDelayMs * (1L << Math.Min(attempt, 6));
+            int jitterMs = Random.Shared.Next(0, Math.Max(1, Math.Min(500, baseDelayMs / 2 + 1)));
+            long computed = Math.Min(30_000L, expMs + jitterMs);
+            if (retryAfterMs.HasValue)
+            {
+                computed = Math.Clamp(retryAfterMs.Value, baseDelayMs, 30_000);
+            }
+            delayMs = (int)computed;
+        }
+
+        _onWarning?.Invoke(
+            $"LLM request transient error (attempt {attempt + 1}/{maxAttempts}: {reason}). Retrying in {delayMs}ms...");
+
+        if (delayMs > 0)
+        {
+            await Task.Delay(delayMs, cancellationToken);
+        }
+    }
+
+    internal static bool TryClassifyTransientError(
+        Exception ex,
+        CancellationToken callerToken,
+        out string reason,
+        out int? retryAfterMs)
+    {
+        reason = string.Empty;
+        retryAfterMs = null;
+
+        if (callerToken.IsCancellationRequested)
+            return false;
+
+        if (ex is ClientResultException cre)
+        {
+            if (IsTransientHttpStatus(cre.Status))
+            {
+                reason = $"HTTP {cre.Status}";
+                retryAfterMs = TryParseRetryAfterMs(cre);
+                return true;
+            }
+
+            // Status == 0 can indicate a wrapped transport error
+            if (cre.Status == 0 && cre.InnerException is not null)
+            {
+                return TryClassifyTransientError(cre.InnerException, callerToken, out reason, out retryAfterMs);
+            }
+
+            return false;
+        }
+
+        if (ex is HttpRequestException hre)
+        {
+            if (hre.StatusCode.HasValue)
+            {
+                int code = (int)hre.StatusCode.Value;
+                if (!IsTransientHttpStatus(code))
+                    return false;
+                reason = $"HTTP {code}";
+                return true;
+            }
+
+            reason = $"network error ({hre.Message})";
+            return true;
+        }
+
+        if (ex is TimeoutException)
+        {
+            reason = "timeout";
+            return true;
+        }
+
+        if (ex is IOException)
+        {
+            reason = $"I/O error ({ex.Message})";
+            return true;
+        }
+
+        if (ex is TaskCanceledException && !callerToken.IsCancellationRequested)
+        {
+            reason = "request timed out";
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool IsTransientHttpStatus(int statusCode) =>
+        statusCode == 408 || statusCode == 429 || (statusCode >= 500 && statusCode <= 599);
+
+    private static int? TryParseRetryAfterMs(ClientResultException ex)
+    {
+        try
+        {
+            var raw = ex.GetRawResponse();
+            if (raw is null || !raw.Headers.TryGetValue("Retry-After", out var value) || string.IsNullOrWhiteSpace(value))
+                return null;
+
+            if (int.TryParse(value.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var seconds) && seconds > 0)
+            {
+                return (int)Math.Min(30_000L, (long)seconds * 1000L);
+            }
+
+            if (DateTimeOffset.TryParse(value.Trim(), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var targetUtc))
+            {
+                var deltaMs = (long)(targetUtc - DateTimeOffset.UtcNow).TotalMilliseconds;
+                if (deltaMs > 0)
+                    return (int)Math.Min(30_000L, deltaMs);
+            }
+        }
+        catch
+        {
+            // Ignore malformed Retry-After headers
+        }
+
+        return null;
     }
 
     private static string ComposeFinalMarkdownReport(

@@ -51,6 +51,8 @@ public static class CliRunner
                 "ingest" => await RunIngestAsync(subArgs, options, baseDir, stdout, stderr, cancellationToken),
                 "analyze" => await RunAnalyzeAsync(subArgs, options, baseDir, stdout, stderr, cancellationToken),
                 "advise" => await RunAdviseAsync(subArgs, options, baseDir, stdout, stderr, chatClientFactory, cancellationToken),
+                "weekly" => await RunWeeklyAsync(subArgs, options, baseDir, stdout, stderr, chatClientFactory, cancellationToken),
+                "stats" => await RunStatsAsync(subArgs, options, baseDir, stdout, stderr, cancellationToken),
                 "purge" => await RunPurgeAsync(subArgs, options, baseDir, stdout, stderr, cancellationToken),
                 "search" => await RunSearchAsync(subArgs, options, baseDir, stdout, stderr, cancellationToken),
                 _ => UnknownCommand(command, stderr)
@@ -103,6 +105,21 @@ public static class CliRunner
                 await stderr.WriteLineAsync("[WARN] --retention-days has no effect on 'ingest' unless --purge-expired is also specified.");
         }
 
+        await ExecuteIngestAsync(rawDir, dbPath, purgeExpired, vacuum, retentionDays, options, stdout, stderr, cancellationToken);
+        return 0;
+    }
+
+    private static async Task ExecuteIngestAsync(
+        string rawDir,
+        string dbPath,
+        bool purgeExpired,
+        bool vacuum,
+        int retentionDays,
+        AdvisorOptions options,
+        TextWriter stdout,
+        TextWriter stderr,
+        CancellationToken cancellationToken)
+    {
         var repo = new TelemetryRepository(dbPath);
         var ingestService = new JsonlIngestService(repo, options.Ingest);
 
@@ -129,8 +146,6 @@ public static class CliRunner
             var purge = await repo.PurgeAsync(cutoff, dryRun: false, vacuum: vacuum, cancellationToken);
             await stdout.WriteLineAsync($"[Auto-Purge] Cutoff={purge.CutoffUtc} | Deleted sessions={purge.SessionsAffected}, spans={purge.SpansAffected}, tool_calls={purge.ToolCallsAffected}, vacuum={purge.VacuumExecuted}");
         }
-
-        return 0;
     }
 
     private static async Task<int> RunAnalyzeAsync(
@@ -162,7 +177,21 @@ public static class CliRunner
         }
 
         var (fromUtc, toUtc) = ResolvePeriod(parsed.GetValue("--days"), parsed.GetValue("--from"), parsed.GetValue("--to"));
+        await ExecuteAnalyzeAsync(dbPath, outDir, fromUtc, toUtc, options, stdout, cancellationToken);
 
+        _ = stderr;
+        return 0;
+    }
+
+    private static async Task<(AnalysisReport Report, string JsonPath, string MarkdownPath)> ExecuteAnalyzeAsync(
+        string dbPath,
+        string outDir,
+        DateTimeOffset fromUtc,
+        DateTimeOffset toUtc,
+        AdvisorOptions options,
+        TextWriter stdout,
+        CancellationToken cancellationToken)
+    {
         var repo = new TelemetryRepository(dbPath);
         var analyzer = new SessionAnalyzer(repo, options.Analysis);
         var report = await analyzer.AnalyzePeriodAsync(fromUtc, toUtc, cancellationToken);
@@ -187,12 +216,15 @@ public static class CliRunner
         await stdout.WriteLineAsync(string.Create(inv, $"Total Input Tokens       : {report.Overall.TotalInputTokens:N0}"));
         await stdout.WriteLineAsync(string.Create(inv, $"Total Cache Read Tokens  : {report.Overall.TotalCacheReadInputTokens:N0}"));
         await stdout.WriteLineAsync(string.Create(inv, $"Weighted Cache Hit Rate  : {report.Overall.WeightedCacheHitRatePct:F2}%"));
+        if (report.Overall.AvgChatLatencyMs > 0)
+        {
+            await stdout.WriteLineAsync(string.Create(inv, $"Avg Chat Latency         : {report.Overall.AvgChatLatencyMs:F0} ms"));
+        }
         await stdout.WriteLineAsync(string.Create(inv, $"Flagged / Selected       : {report.Selection.FlaggedSessions} / {report.Selection.SelectedSessions} (top {report.Selection.ConfiguredTopPercent:F1}%)"));
         await stdout.WriteLineAsync($"JSON Report              : {jsonPath}");
         await stdout.WriteLineAsync($"Markdown Summary         : {mdPath}");
 
-        _ = stderr;
-        return 0;
+        return (report, jsonPath, mdPath);
     }
 
     private static async Task<int> RunAdviseAsync(
@@ -219,8 +251,29 @@ public static class CliRunner
         var repoDir = parsed.GetValue("--repo") is string explicitRepo
             ? ResolvePath(explicitRepo, baseDir)
             : baseDir;
+        var explicitOut = parsed.GetValue("--out") is string outFlag
+            ? ResolvePath(outFlag, baseDir)
+            : null;
         var dryRunPrompt = parsed.HasSwitch("--dry-run-prompt");
 
+        ApplyAdviceOverrides(parsed, options);
+
+        await ExecuteAdviseAsync(
+            inputPath,
+            repoDir,
+            outDir,
+            explicitOut,
+            dryRunPrompt,
+            options,
+            stdout,
+            stderr,
+            chatClientFactory,
+            cancellationToken);
+        return 0;
+    }
+
+    private static void ApplyAdviceOverrides(ParsedArgs parsed, AdvisorOptions options)
+    {
         if (parsed.GetValue("--provider") is string providerOverride)
             options.Advice.Provider = providerOverride;
 
@@ -234,7 +287,20 @@ public static class CliRunner
         {
             options.Advice.MaxPromptChars = ParsePositiveInt(maxCharsStr, options.Advice.MaxPromptChars, "--max-prompt-chars");
         }
+    }
 
+    private static async Task ExecuteAdviseAsync(
+        string inputPath,
+        string repoDir,
+        string outDir,
+        string? explicitOutPath,
+        bool dryRunPrompt,
+        AdvisorOptions options,
+        TextWriter stdout,
+        TextWriter stderr,
+        Func<AdviceOptions, ResolvedChatClient>? chatClientFactory,
+        CancellationToken cancellationToken)
+    {
         var jsonText = await File.ReadAllTextAsync(inputPath, Encoding.UTF8, cancellationToken);
         var report = JsonSerializer.Deserialize<AnalysisReport>(jsonText, JsonOptions)
             ?? throw new InvalidOperationException($"Failed to deserialize AnalysisReport JSON: {inputPath}");
@@ -248,9 +314,7 @@ public static class CliRunner
             var previewService = new ImprovementAdvisorService(chatClient: null, options.Advice);
             var (prompt, assets) = await previewService.PreparePromptAsync(report, repoDir, cancellationToken);
 
-            var previewPath = parsed.GetValue("--out") is string explicitPreviewOut
-                ? ResolvePath(explicitPreviewOut, baseDir)
-                : Path.Combine(outDir, $"prompt-preview-{stamp}.md");
+            var previewPath = explicitOutPath ?? Path.Combine(outDir, $"prompt-preview-{stamp}.md");
             var previewDir = Path.GetDirectoryName(previewPath);
             if (!string.IsNullOrEmpty(previewDir)) Directory.CreateDirectory(previewDir);
 
@@ -290,13 +354,16 @@ public static class CliRunner
             await stdout.WriteLineAsync(string.Create(inv, $"Prompt Size         : {prompt.TotalChars:N0} chars (est. ~{prompt.EstimatedTokens:N0} tokens)"));
             await stdout.WriteLineAsync($"Truncated           : {prompt.WasTruncated}");
             await stdout.WriteLineAsync($"Preview Written To  : {previewPath}");
-            return 0;
+            return;
         }
 
         var factory = chatClientFactory ?? AdvisorChatClientFactory.Create;
         using var resolved = factory(options.Advice);
 
-        var advisor = new ImprovementAdvisorService(resolved.Client, options.Advice);
+        var advisor = new ImprovementAdvisorService(
+            resolved.Client,
+            options.Advice,
+            onWarning: msg => stderr.WriteLine($"[WARN] {msg}"));
         var result = await advisor.GenerateAdviceAsync(
             report,
             repoDir,
@@ -304,9 +371,7 @@ public static class CliRunner
             resolved.ModelName,
             cancellationToken);
 
-        var outPath = parsed.GetValue("--out") is string explicitOut
-            ? ResolvePath(explicitOut, baseDir)
-            : Path.Combine(outDir, $"advice-{stamp}.md");
+        var outPath = explicitOutPath ?? Path.Combine(outDir, $"advice-{stamp}.md");
         var outFileDir = Path.GetDirectoryName(outPath);
         if (!string.IsNullOrEmpty(outFileDir)) Directory.CreateDirectory(outFileDir);
 
@@ -325,9 +390,170 @@ public static class CliRunner
             await stdout.WriteLineAsync($"LLM Usage Tokens    : input={inStr}, output={outStr}");
         }
         await stdout.WriteLineAsync($"Advice Report       : {outPath}");
+    }
+
+    private static async Task<int> RunWeeklyAsync(
+        string[] args,
+        AdvisorOptions options,
+        string baseDir,
+        TextWriter stdout,
+        TextWriter stderr,
+        Func<AdviceOptions, ResolvedChatClient>? chatClientFactory,
+        CancellationToken cancellationToken)
+    {
+        var parsed = ParseOptions(
+            args,
+            valueFlags: [
+                "--raw-dir", "--db", "--out-dir", "--days", "--from", "--to", "--top-percent",
+                "--repo", "--out", "--provider", "--model", "--max-prompt-chars", "--retention-days"
+            ],
+            switchFlags: ["--purge-expired", "--vacuum", "--dry-run-prompt", "--skip-advise"]);
+        if (parsed.HelpRequested)
+        {
+            PrintUsage(stdout);
+            return 0;
+        }
+
+        // Validate all flags up front before mutating storage or calling external LLM APIs
+        var rawDir = ResolvePath(parsed.GetValue("--raw-dir") ?? options.Storage.RawDir, baseDir);
+        var dbPath = ResolvePath(parsed.GetValue("--db") ?? options.Storage.DbPath, baseDir);
+        var outDir = ResolvePath(parsed.GetValue("--out-dir") ?? options.Storage.OutputDir, baseDir);
+        var repoDir = parsed.GetValue("--repo") is string explicitRepo
+            ? ResolvePath(explicitRepo, baseDir)
+            : baseDir;
+        var explicitOut = parsed.GetValue("--out") is string outFlag
+            ? ResolvePath(outFlag, baseDir)
+            : null;
+        var purgeExpired = parsed.HasSwitch("--purge-expired");
+        var vacuum = parsed.HasSwitch("--vacuum");
+        var retentionFlag = parsed.GetValue("--retention-days");
+        var retentionDays = ParsePositiveInt(retentionFlag, options.Storage.RetentionDays, "--retention-days");
+        var dryRunPrompt = parsed.HasSwitch("--dry-run-prompt");
+        var skipAdvise = parsed.HasSwitch("--skip-advise");
+
+        if (parsed.GetValue("--top-percent") is string topPctStr)
+        {
+            if (!double.TryParse(topPctStr, NumberStyles.Float, CultureInfo.InvariantCulture, out var pct) || double.IsNaN(pct) || pct <= 0 || pct > 100)
+                throw new ArgumentException("--top-percent must be a number in (0, 100].");
+            options.Analysis.TopPercent = pct;
+        }
+
+        var (fromUtc, toUtc) = ResolvePeriod(parsed.GetValue("--days"), parsed.GetValue("--from"), parsed.GetValue("--to"));
+        ApplyAdviceOverrides(parsed, options);
+
+        if (!purgeExpired)
+        {
+            if (vacuum)
+                await stderr.WriteLineAsync("[WARN] --vacuum has no effect on 'weekly' unless --purge-expired is also specified.");
+            if (!string.IsNullOrWhiteSpace(retentionFlag))
+                await stderr.WriteLineAsync("[WARN] --retention-days has no effect on 'weekly' unless --purge-expired is also specified.");
+        }
+
+        if (skipAdvise && dryRunPrompt)
+        {
+            await stderr.WriteLineAsync("[WARN] --dry-run-prompt is ignored when --skip-advise is specified.");
+        }
+
+        await stdout.WriteLineAsync("[1/3] Running ingest...");
+        await ExecuteIngestAsync(rawDir, dbPath, purgeExpired, vacuum, retentionDays, options, stdout, stderr, cancellationToken);
+        await stdout.WriteLineAsync();
+
+        await stdout.WriteLineAsync("[2/3] Running analyze...");
+        var (_, jsonPath, _) = await ExecuteAnalyzeAsync(dbPath, outDir, fromUtc, toUtc, options, stdout, cancellationToken);
+        await stdout.WriteLineAsync();
+
+        if (skipAdvise)
+        {
+            await stdout.WriteLineAsync("[3/3] Advise step skipped (--skip-advise).");
+            return 0;
+        }
+
+        await stdout.WriteLineAsync(dryRunPrompt ? "[3/3] Building advice prompt preview (--dry-run-prompt)..." : "[3/3] Generating AI improvement advice...");
+        await ExecuteAdviseAsync(
+            jsonPath,
+            repoDir,
+            outDir,
+            explicitOut,
+            dryRunPrompt,
+            options,
+            stdout,
+            stderr,
+            chatClientFactory,
+            cancellationToken);
+        return 0;
+    }
+
+    private static async Task<int> RunStatsAsync(
+        string[] args,
+        AdvisorOptions options,
+        string baseDir,
+        TextWriter stdout,
+        TextWriter stderr,
+        CancellationToken cancellationToken)
+    {
+        var parsed = ParseOptions(args, valueFlags: ["--db"], switchFlags: ["--json"]);
+        if (parsed.HelpRequested)
+        {
+            PrintUsage(stdout);
+            return 0;
+        }
+
+        var dbPath = ResolvePath(parsed.GetValue("--db") ?? options.Storage.DbPath, baseDir);
+        var asJson = parsed.HasSwitch("--json");
+
+        var repo = new TelemetryRepository(dbPath);
+        await repo.InitializeAsync(cancellationToken);
+        var stats = await repo.GetDatabaseStatsAsync(cancellationToken);
+
+        if (asJson)
+        {
+            await stdout.WriteLineAsync(JsonSerializer.Serialize(stats, JsonOptions));
+            _ = stderr;
+            return 0;
+        }
+
+        var inv = CultureInfo.InvariantCulture;
+        await stdout.WriteLineAsync("=== Database Statistics ===");
+        await stdout.WriteLineAsync($"SQLite DB           : {stats.DbPath}");
+        await stdout.WriteLineAsync($"DB Size / WAL Size  : {FormatBytes(stats.DbSizeBytes)} / {FormatBytes(stats.WalSizeBytes)} (journal_mode={stats.JournalMode})");
+        await stdout.WriteLineAsync(string.Create(inv, $"Tracked Ingest Files: {stats.TrackedIngestFiles:N0}"));
+        await stdout.WriteLineAsync(string.Create(inv, $"Sessions            : {stats.TotalSessions:N0}"));
+        await stdout.WriteLineAsync(string.Create(inv, $"Spans               : {stats.TotalSpans:N0} (chat: {stats.TotalChatSpans:N0})"));
+        await stdout.WriteLineAsync(string.Create(inv, $"Tool Calls          : {stats.TotalToolCalls:N0} (errors: {stats.TotalToolErrors:N0})"));
+        var range = stats.EarliestSpanUtc is not null && stats.LatestSpanUtc is not null
+            ? $"{stats.EarliestSpanUtc} .. {stats.LatestSpanUtc}"
+            : "(empty)";
+        await stdout.WriteLineAsync($"Time Range (UTC)    : {range}");
+        await stdout.WriteLineAsync(string.Create(inv, $"Chat Tokens         : input={stats.TotalChatInputTokens:N0}, output={stats.TotalChatOutputTokens:N0}, cache_read={stats.TotalChatCacheReadTokens:N0}, cache_create={stats.TotalChatCacheCreationTokens:N0}"));
+        await stdout.WriteLineAsync(string.Create(inv, $"Weighted Cache Hit  : {stats.WeightedCacheHitRatePct:F2}%"));
+
+        if (stats.Clients.Count > 0)
+        {
+            var clientsText = string.Join(", ", stats.Clients.Select(c => string.Create(inv, $"{c.SourceClient} ({c.SessionCount:N0})")));
+            await stdout.WriteLineAsync($"Clients             : {clientsText}");
+        }
+
+        if (stats.TopModels.Count > 0)
+        {
+            await stdout.WriteLineAsync("Top Models (chat)   :");
+            foreach (var m in stats.TopModels)
+            {
+                await stdout.WriteLineAsync(string.Create(inv,
+                    $"  - {m.Model}: turns={m.ChatTurns:N0}, input={m.InputTokens:N0}, cache_read={m.CacheReadInputTokens:N0} ({m.WeightedCacheHitRatePct:F2}%)"));
+            }
+        }
 
         _ = stderr;
         return 0;
+    }
+
+    private static string FormatBytes(long bytes)
+    {
+        var inv = CultureInfo.InvariantCulture;
+        if (bytes < 1024) return string.Create(inv, $"{bytes} B");
+        if (bytes < 1024 * 1024) return string.Create(inv, $"{bytes / 1024.0:F1} KB");
+        if (bytes < 1024L * 1024L * 1024L) return string.Create(inv, $"{bytes / (1024.0 * 1024.0):F2} MB");
+        return string.Create(inv, $"{bytes / (1024.0 * 1024.0 * 1024.0):F2} GB");
     }
 
     private static void ValidateAnalysisReport(AnalysisReport report, string inputPath)
@@ -417,7 +643,10 @@ public static class CliRunner
         TextWriter stderr,
         CancellationToken cancellationToken)
     {
-        var parsed = ParseOptions(args, valueFlags: ["--query", "-q", "--limit", "--db"], switchFlags: []);
+        var parsed = ParseOptions(
+            args,
+            valueFlags: ["--query", "-q", "--limit", "--db", "--session", "--op", "--from", "--to"],
+            switchFlags: ["--json"]);
         if (parsed.HelpRequested)
         {
             PrintUsage(stdout);
@@ -430,11 +659,44 @@ public static class CliRunner
 
         var dbPath = ResolvePath(parsed.GetValue("--db") ?? options.Storage.DbPath, baseDir);
         var limit = ParsePositiveInt(parsed.GetValue("--limit"), 20, "--limit");
+        var asJson = parsed.HasSwitch("--json");
+
+        var sessionFilter = parsed.GetValue("--session");
+        var opFilter = parsed.GetValue("--op");
+        DateTimeOffset? fromUtc = parsed.GetValue("--from") is string fromStr && !string.IsNullOrWhiteSpace(fromStr)
+            ? ParseDateTimeOffsetUtc(fromStr, "--from", endOfDayIfDateOnly: false)
+            : null;
+        DateTimeOffset? toUtc = parsed.GetValue("--to") is string toStr && !string.IsNullOrWhiteSpace(toStr)
+            ? ParseDateTimeOffsetUtc(toStr, "--to", endOfDayIfDateOnly: true)
+            : null;
+
+        if (fromUtc.HasValue && toUtc.HasValue && fromUtc.Value >= toUtc.Value)
+            throw new ArgumentException($"--from ({fromUtc.Value:O}) must be earlier than --to ({toUtc.Value:O}).");
+
+        SearchFilter? filter = !string.IsNullOrWhiteSpace(sessionFilter)
+            || !string.IsNullOrWhiteSpace(opFilter)
+            || fromUtc.HasValue
+            || toUtc.HasValue
+            ? new SearchFilter
+            {
+                SessionId = sessionFilter,
+                OperationName = opFilter,
+                FromUtc = fromUtc,
+                ToUtc = toUtc
+            }
+            : null;
 
         var repo = new TelemetryRepository(dbPath);
         await repo.InitializeAsync(cancellationToken);
 
-        var hits = await repo.SearchMessagesAsync(query, limit, cancellationToken);
+        var hits = await repo.SearchMessagesAsync(query, limit, filter, cancellationToken);
+
+        if (asJson)
+        {
+            await stdout.WriteLineAsync(JsonSerializer.Serialize(hits, JsonOptions));
+            _ = stderr;
+            return 0;
+        }
 
         await stdout.WriteLineAsync($"=== Search Results ({hits.Count} hit(s)) ===");
         foreach (var h in hits)
@@ -586,7 +848,7 @@ public static class CliRunner
               dotnet run --project src/CopilotTelemetryAdvisor.Cli -- <command> [options]
 
             Commands:
-              ingest    Incrementally & idempotently ingest OTel Collector JSONL files into SQLite
+              ingest    Incrementally & idempotently ingest OTel Collector JSONL (.jsonl / .jsonl.gz) into SQLite
                         Options:
                           --raw-dir <dir>         Directory containing traces.jsonl (default: config/env)
                           --db <path>             SQLite DB path (default: ./data/telemetry.db)
@@ -614,6 +876,16 @@ public static class CliRunner
                           --max-prompt-chars <N>  Prompt character budget cap (default: 32000)
                           --dry-run-prompt        Save/inspect the optimized prompt without calling any LLM API
 
+              weekly    Run end-to-end pipeline in one command: ingest -> analyze -> advise
+                        Options:
+                          Accepts ingest, analyze, and advise options plus:
+                          --skip-advise           Stop after analyze without running LLM advice generation
+
+              stats     Show SQLite database health, storage size, token totals, clients, and top models
+                        Options:
+                          --db <path>             SQLite DB path
+                          --json                  Output statistics as machine-readable JSON
+
               purge     Delete records older than retention days from SQLite (syncs FTS5 index)
                         Options:
                           --retention-days <N>    Retention days (default: 90)
@@ -624,7 +896,12 @@ public static class CliRunner
               search    Full-text search sanitized chat messages via SQLite FTS5 trigram (LIKE fallback <=2 chars)
                         Options:
                           --query, -q <text>      Search keyword (Japanese / English supported)
+                          --session <id>          Filter results to a specific session ID
+                          --op <name>             Filter by operation name (e.g., chat, execute_tool, invoke_agent)
+                          --from <yyyy-MM-dd|ISO> Filter spans at or after UTC timestamp
+                          --to <yyyy-MM-dd|ISO>   Filter spans before UTC timestamp (date-only includes full day)
                           --limit <N>             Max hits to display (default: 20)
+                          --json                  Output search hits as machine-readable JSON
                           --db <path>             SQLite DB path
             """);
     }

@@ -285,4 +285,115 @@ public sealed class MetricsAndAnalyzerTests : IDisposable
         Assert.Equal("````", CopilotTelemetryAdvisor.Core.TextSafety.ComputeMarkdownFence("```csharp\nvar x = 1;\n```", minBackticks: 3));
         Assert.Equal("```", CopilotTelemetryAdvisor.Core.TextSafety.ComputeMarkdownFence("plain markdown", minBackticks: 3));
     }
+
+    [Fact]
+    public void Analyzer_ComputesLatencyPercentiles_AndClientBreakdown_AndRendersSummary()
+    {
+        var t0 = DateTimeOffset.UtcNow.AddHours(-1);
+        // 20 chat turns for claude-sonnet-4 with durations 100, 200, ..., 2000 ms -> avg = 1050.0, P95 = 1900 ms
+        var vscodeChats = Enumerable.Range(1, 20)
+            .Select(i => new ChatSpanRecord(i, "trV", $"spV{i}", "claude-sonnet-4", i * 1_000_000L,
+                TelemetryRepository.FormatUtc(t0.AddSeconds(i)), DurationMs: i * 100L,
+                InputTokens: 5_000, OutputTokens: 200, CacheReadInputTokens: 4_000, CacheCreationInputTokens: 500,
+                InputMessages: $"msg {i}", OutputMessages: "ok"))
+            .ToList();
+        var vscodeTools = new List<ToolCallRecord>
+        {
+            new(1, "sess-vscode", "read_file", "c1", false, null, 250, "{}", "ok", 1000, TelemetryRepository.FormatUtc(t0.AddSeconds(1)))
+        };
+        var sVscode = new SessionAnalysisData("sess-vscode", "vscode-chat", TelemetryRepository.FormatUtc(t0), TelemetryRepository.FormatUtc(t0.AddMinutes(2)), vscodeChats, vscodeTools);
+
+        var cliChats = new List<ChatSpanRecord>
+        {
+            new(100, "trC", "spC1", "gpt-4.1-mini", 1000, TelemetryRepository.FormatUtc(t0.AddMinutes(3)),
+                DurationMs: 600, InputTokens: 2_000, OutputTokens: 150, CacheReadInputTokens: 1_000, CacheCreationInputTokens: 0,
+                InputMessages: "cli question", OutputMessages: "cli answer")
+        };
+        var sCli = new SessionAnalysisData("sess-cli", "copilot-cli", TelemetryRepository.FormatUtc(t0.AddMinutes(3)), TelemetryRepository.FormatUtc(t0.AddMinutes(4)), cliChats, []);
+
+        var repo = new TelemetryRepository(_dbPath);
+        var analyzer = new SessionAnalyzer(repo, new AnalysisOptions { TopPercent = 100.0 });
+        var report = analyzer.AnalyzeSessions([sVscode, sCli], t0.AddMinutes(-1), t0.AddHours(1));
+
+        Assert.Equal(21_600, report.Overall.TotalChatDurationMs);
+        Assert.Equal(Math.Round(21_600.0 / 21, 1), report.Overall.AvgChatLatencyMs);
+        Assert.Equal(250, report.Overall.TotalToolDurationMs);
+
+        var sonnet = Assert.Single(report.Models, m => m.Model == "claude-sonnet-4");
+        Assert.Equal(1050.0, sonnet.AvgLatencyMs);
+        Assert.Equal(1900, sonnet.P95LatencyMs);
+
+        Assert.Equal(2, report.Clients.Count);
+        var vscodeClient = Assert.Single(report.Clients, c => c.SourceClient == "vscode-chat");
+        Assert.Equal(1, vscodeClient.SessionCount);
+        Assert.Equal(20, vscodeClient.ChatTurns);
+        Assert.Equal(80.0, vscodeClient.WeightedCacheHitRatePct);
+
+        var cliClient = Assert.Single(report.Clients, c => c.SourceClient == "copilot-cli");
+        Assert.Equal(1, cliClient.SessionCount);
+        Assert.Equal(50.0, cliClient.WeightedCacheHitRatePct);
+
+        var flagged = Assert.Single(report.InefficientSessions, s => s.SessionId == "sess-vscode");
+        Assert.Equal(21_000, flagged.TotalDurationMs);
+        Assert.Equal(10_000, flagged.TotalCacheCreationInputTokens);
+
+        var md = WeeklySummaryMarkdownRenderer.Render(report);
+        Assert.Contains("平均 `chat` 応答レイテンシ", md);
+        Assert.Contains("P95応答(ms)", md);
+        Assert.Contains("### クライアント別利用状況", md);
+        Assert.Contains("`vscode-chat`", md);
+        Assert.Contains("`copilot-cli`", md);
+    }
+
+    [Fact]
+    public void ExtractReadableTurnExcerpt_ExtractsUserAndAssistantFromGenAiJsonArrays_AndFallsBackGracefully()
+    {
+        var hugeSystem = new string('S', 2000);
+        var openAiInputJson = $$"""
+            [
+              {"role": "system", "content": "{{hugeSystem}}"},
+              {"role": "user", "content": "Old earlier turn"},
+              {"role": "assistant", "content": "Earlier reply"},
+              {"role": "user", "content": "Fix NullReferenceException in Parser.cs"}
+            ]
+            """;
+
+        var userExcerpt = SessionAnalyzer.ExtractReadableTurnExcerpt(openAiInputJson, 200, isInput: true);
+        Assert.Equal("Fix NullReferenceException in Parser.cs", userExcerpt);
+
+        var otelPartsJson = """
+            [
+              {
+                "role": "assistant",
+                "parts": [
+                  {"type": "text", "content": "Running unit tests now."},
+                  {"type": "tool_call", "name": "run_in_terminal", "arguments": {"cmd": "dotnet test"}}
+                ]
+              }
+            ]
+            """;
+        var partsExcerpt = SessionAnalyzer.ExtractReadableTurnExcerpt(otelPartsJson, 200, isInput: false);
+        Assert.Equal("Running unit tests now. [tool_call: run_in_terminal]", partsExcerpt);
+
+        var choiceWrapperJson = """
+            [
+              {
+                "finish_reason": "tool_calls",
+                "message": {
+                  "role": "assistant",
+                  "content": "Updating file",
+                  "tool_calls": [
+                    {"id": "call_1", "function": {"name": "replace_string_in_file"}}
+                  ]
+                }
+              }
+            ]
+            """;
+        var choiceExcerpt = SessionAnalyzer.ExtractReadableTurnExcerpt(choiceWrapperJson, 200, isInput: false);
+        Assert.Equal("Updating file [tool_call: replace_string_in_file]", choiceExcerpt);
+
+        // Plain text starting with '[' (invalid JSON) falls back cleanly
+        var plainExcerpt = SessionAnalyzer.ExtractReadableTurnExcerpt("[INFO] Plain text message", 200, isInput: true);
+        Assert.Equal("[INFO] Plain text message", plainExcerpt);
+    }
 }

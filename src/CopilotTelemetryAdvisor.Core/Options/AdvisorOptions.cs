@@ -21,6 +21,7 @@ public sealed class IngestOptions
     public int MaxToolExcerptLength { get; set; } = 2000;
     public int MaxMessageLength { get; set; } = 32000;
     public int BatchCommitSize { get; set; } = 500;
+    public bool EnableDefenseInDepthRedaction { get; set; } = true;
 }
 
 public sealed class AnalysisOptions
@@ -113,6 +114,10 @@ public sealed class AdviceOptions
     public int MaxInstructionCharsPerFile { get; set; } = 6_000;
     public int MaxInstructionsTotalChars { get; set; } = 14_000;
     public int MaxSessionsInPrompt { get; set; } = 10;
+    public bool RedactPromptSecrets { get; set; } = true;
+    public int MaxRetries { get; set; } = 3;
+    public int RetryBaseDelayMs { get; set; } = 1_500;
+    public int RequestTimeoutSeconds { get; set; } = 180;
 
     /// <summary>
     /// Optional extra relative file or directory paths to scan for instruction/skill Markdown files.

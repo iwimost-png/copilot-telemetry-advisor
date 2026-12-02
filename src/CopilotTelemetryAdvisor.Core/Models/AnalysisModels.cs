@@ -36,6 +36,46 @@ public sealed record SearchHit
     public required string SearchMode { get; init; }
 }
 
+public sealed record SearchFilter
+{
+    public string? SessionId { get; init; }
+    public string? OperationName { get; init; }
+    public DateTimeOffset? FromUtc { get; init; }
+    public DateTimeOffset? ToUtc { get; init; }
+}
+
+public sealed record DatabaseStats
+{
+    public required string DbPath { get; init; }
+    public long DbSizeBytes { get; init; }
+    public long WalSizeBytes { get; init; }
+    public required string JournalMode { get; init; }
+    public int TrackedIngestFiles { get; init; }
+    public int TotalSessions { get; init; }
+    public int TotalSpans { get; init; }
+    public int TotalChatSpans { get; init; }
+    public int TotalToolCalls { get; init; }
+    public int TotalToolErrors { get; init; }
+    public string? EarliestSpanUtc { get; init; }
+    public string? LatestSpanUtc { get; init; }
+    public long TotalChatInputTokens { get; init; }
+    public long TotalChatOutputTokens { get; init; }
+    public long TotalChatCacheReadTokens { get; init; }
+    public long TotalChatCacheCreationTokens { get; init; }
+    public double WeightedCacheHitRatePct { get; init; }
+    public IReadOnlyList<ClientCountStat> Clients { get; init; } = [];
+    public IReadOnlyList<ModelCountStat> TopModels { get; init; } = [];
+}
+
+public sealed record ClientCountStat(string SourceClient, int SessionCount);
+
+public sealed record ModelCountStat(
+    string Model,
+    int ChatTurns,
+    long InputTokens,
+    long CacheReadInputTokens,
+    double WeightedCacheHitRatePct);
+
 public sealed record AnalysisReport
 {
     public required string GeneratedAtUtc { get; init; }
@@ -43,6 +83,7 @@ public sealed record AnalysisReport
     public required string ToUtc { get; init; }
     public required OverallMetrics Overall { get; init; }
     public required IReadOnlyList<ModelMetrics> Models { get; init; }
+    public IReadOnlyList<ClientMetrics> Clients { get; init; } = [];
     public required IReadOnlyList<ToolFailureSummary> TopFailedTools { get; init; }
     public required SelectionSummary Selection { get; init; }
     public required IReadOnlyList<InefficientSessionReport> InefficientSessions { get; init; }
@@ -59,6 +100,22 @@ public sealed record OverallMetrics
     public long TotalCacheReadInputTokens { get; init; }
     public long TotalCacheCreationInputTokens { get; init; }
     public double WeightedCacheHitRatePct { get; init; }
+    public long TotalChatDurationMs { get; init; }
+    public double AvgChatLatencyMs { get; init; }
+    public long TotalToolDurationMs { get; init; }
+}
+
+public sealed record ClientMetrics
+{
+    public required string SourceClient { get; init; }
+    public int SessionCount { get; init; }
+    public int ChatTurns { get; init; }
+    public int ToolCalls { get; init; }
+    public int ToolErrors { get; init; }
+    public long InputTokens { get; init; }
+    public long OutputTokens { get; init; }
+    public long CacheReadInputTokens { get; init; }
+    public double WeightedCacheHitRatePct { get; init; }
 }
 
 public sealed record ModelMetrics
@@ -74,6 +131,8 @@ public sealed record ModelMetrics
     public double WeightedCacheHitRatePct { get; init; }
     public double AvgInputTokensPerTurn { get; init; }
     public double AvgOutputTokensPerTurn { get; init; }
+    public double AvgLatencyMs { get; init; }
+    public long P95LatencyMs { get; init; }
 }
 
 public sealed record ToolFailureSummary
@@ -110,8 +169,10 @@ public sealed record InefficientSessionReport
     public long TotalInputTokens { get; init; }
     public long TotalOutputTokens { get; init; }
     public long TotalCacheReadInputTokens { get; init; }
+    public long TotalCacheCreationInputTokens { get; init; }
     public long MaxSingleTurnInputTokens { get; init; }
     public double WeightedCacheHitRatePct { get; init; }
+    public long TotalDurationMs { get; init; }
     public required IReadOnlyList<TriggeredRule> TriggeredRules { get; init; }
     public required IReadOnlyList<FailedToolCallDetail> FailedTools { get; init; }
     public required IReadOnlyList<SessionTurnExcerpt> TurnExcerpts { get; init; }

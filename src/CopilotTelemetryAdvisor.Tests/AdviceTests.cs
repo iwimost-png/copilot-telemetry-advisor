@@ -390,6 +390,125 @@ public sealed class AdviceTests : IDisposable
             slowClient.GetResponseAsync([new ChatMessage(ChatRole.User, "wait")]));
     }
 
+    [Fact]
+    public void PromptBuilder_RedactsSecretsInAssetsAndSessions_AndIncludesLatencyAndClients()
+    {
+        var baseReport = BuildSampleReport(sessionCount: 1);
+        var reportWithExtras = baseReport with
+        {
+            Overall = baseReport.Overall with { TotalChatDurationMs = 90_000, AvgChatLatencyMs = 300.0 },
+            Models =
+            [
+                baseReport.Models[0] with { AvgLatencyMs = 450.0, P95LatencyMs = 1200 }
+            ],
+            Clients =
+            [
+                new ClientMetrics { SourceClient = "vscode-chat", SessionCount = 40, ChatTurns = 200, ToolCalls = 80, ToolErrors = 10, InputTokens = 700_000, OutputTokens = 30_000, CacheReadInputTokens = 350_000, WeightedCacheHitRatePct = 50.0 },
+                new ClientMetrics { SourceClient = "copilot-cli", SessionCount = 20, ChatTurns = 100, ToolCalls = 40, ToolErrors = 14, InputTokens = 300_000, OutputTokens = 20_000, CacheReadInputTokens = 100_000, WeightedCacheHitRatePct = 33.33 }
+            ]
+        };
+
+        var dummyGhToken = "ghp" + "_AccidentalAssetToken1234567890abcd";
+        var leakyAsset = new CopilotAssetFile(
+            ".github/copilot-instructions.md",
+            "copilot-instructions",
+            $"Do NOT leak {dummyGhToken} or https://acct.blob.core.windows.net/c?sig=AbCdEfGhIjKlMnOpQrStUvWxYz%3D",
+            120);
+
+        var prompt = new AdvicePromptBuilder(new AdviceOptions { RedactPromptSecrets = true })
+            .Build(reportWithExtras, [leakyAsset]);
+
+        Assert.DoesNotContain(dummyGhToken, prompt.UserPrompt);
+        Assert.DoesNotContain("AbCdEfGhIjKlMnOpQrStUvWxYz%3D", prompt.UserPrompt);
+        Assert.Contains("[REDACTED]", prompt.UserPrompt);
+        Assert.Contains("avg_ms | p95_ms", prompt.UserPrompt);
+        Assert.Contains("## クライアント別利用状況", prompt.UserPrompt);
+        Assert.Contains("vscode-chat", prompt.UserPrompt);
+        Assert.Contains("copilot-cli", prompt.UserPrompt);
+    }
+
+    [Fact]
+    public async Task ImprovementAdvisorService_RetriesTransientErrors_FailsFastOnAuthError_AndEnforcesTimeout()
+    {
+        var repoDir = Path.Combine(_tempDir, "retry-repo");
+        Directory.CreateDirectory(repoDir);
+        var report = BuildSampleReport(1);
+
+        // 1. Retries transient HttpRequestException + HTTP 429 ClientResultException and succeeds on attempt 3
+        var warnings = new List<string>();
+        var retryClient = new ScriptedChatClient([
+            _ => throw new HttpRequestException("Service Unavailable", null, System.Net.HttpStatusCode.ServiceUnavailable),
+            _ => throw new System.ClientModel.ClientResultException("Too Many Requests", new FakePipelineResponse(429)),
+            _ => Task.FromResult(new ChatResponse(new ChatMessage(ChatRole.Assistant, "## 1. エグゼクティブサマリー\nRecovered")))
+        ]);
+        var service = new ImprovementAdvisorService(
+            retryClient,
+            new AdviceOptions { MaxRetries = 3, RetryBaseDelayMs = 0, RequestTimeoutSeconds = 30 },
+            onWarning: warnings.Add);
+
+        var result = await service.GenerateAdviceAsync(report, repoDir, "OpenAICompatible", "gpt-4.1-mini");
+        Assert.Equal(3, retryClient.CallCount);
+        Assert.Equal(2, warnings.Count);
+        Assert.Contains("HTTP 503", warnings[0]);
+        Assert.Contains("HTTP 429", warnings[1]);
+        Assert.Contains("Recovered", result.MarkdownReport);
+
+        // 2. Non-transient HTTP 401 ClientResultException fails fast on first attempt (no retry)
+        var authFailClient = new ScriptedChatClient([
+            _ => throw new System.ClientModel.ClientResultException("Unauthorized", new FakePipelineResponse(401))
+        ]);
+        var authService = new ImprovementAdvisorService(
+            authFailClient,
+            new AdviceOptions { MaxRetries = 3, RetryBaseDelayMs = 0, RequestTimeoutSeconds = 30 });
+        await Assert.ThrowsAsync<System.ClientModel.ClientResultException>(() =>
+            authService.GenerateAdviceAsync(report, repoDir, "OpenAICompatible", "gpt-4.1-mini"));
+        Assert.Equal(1, authFailClient.CallCount);
+
+        // 3. Per-attempt timeout throws TimeoutException when MaxRetries = 0
+        var slowClient = new ScriptedChatClient([
+            async ct =>
+            {
+                await Task.Delay(TimeSpan.FromSeconds(10), ct);
+                return new ChatResponse(new ChatMessage(ChatRole.Assistant, "too late"));
+            }
+        ]);
+        var timeoutService = new ImprovementAdvisorService(
+            slowClient,
+            new AdviceOptions { MaxRetries = 0, RetryBaseDelayMs = 0, RequestTimeoutSeconds = 1 });
+        await Assert.ThrowsAsync<TimeoutException>(() =>
+            timeoutService.GenerateAdviceAsync(report, repoDir, "OpenAICompatible", "gpt-4.1-mini"));
+        Assert.Equal(1, slowClient.CallCount);
+    }
+
+    [Fact]
+    public async Task Advise_IsBackwardsCompatible_WithExampleAnalysisJson()
+    {
+        // Locate docs/examples/analysis.example.json from test output directory
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        string? examplePath = null;
+        while (dir is not null)
+        {
+            var candidate = Path.Combine(dir.FullName, "docs", "examples", "analysis.example.json");
+            if (File.Exists(candidate))
+            {
+                examplePath = candidate;
+                break;
+            }
+            dir = dir.Parent;
+        }
+        Assert.NotNull(examplePath);
+
+        var previewPath = Path.Combine(_tempDir, "compat-preview.md");
+        var stdout = new StringWriter();
+        var stderr = new StringWriter();
+        var rc = await CliRunner.RunAsync(
+            ["advise", "--input", examplePath!, "--repo", _tempDir, "--out", previewPath, "--dry-run-prompt"],
+            stdout, stderr, _tempDir);
+
+        Assert.Equal(0, rc);
+        Assert.True(File.Exists(previewPath));
+    }
+
     private static AnalysisReport BuildSampleReport(int sessionCount)
     {
         var sessions = Enumerable.Range(1, sessionCount).Select(i => new InefficientSessionReport
@@ -460,6 +579,52 @@ public sealed class AdviceTests : IDisposable
             },
             InefficientSessions = sessions
         };
+    }
+
+    private sealed class FakePipelineResponse(int status) : System.ClientModel.Primitives.PipelineResponse
+    {
+        public override int Status => status;
+        public override string ReasonPhrase => string.Empty;
+        protected override System.ClientModel.Primitives.PipelineResponseHeaders HeadersCore { get; } = new EmptyHeaders();
+        public override Stream? ContentStream { get; set; }
+        public override BinaryData Content => BinaryData.Empty;
+        public override BinaryData BufferContent(CancellationToken cancellationToken = default) => BinaryData.Empty;
+        public override ValueTask<BinaryData> BufferContentAsync(CancellationToken cancellationToken = default) => ValueTask.FromResult(BinaryData.Empty);
+        public override void Dispose() { }
+
+        private sealed class EmptyHeaders : System.ClientModel.Primitives.PipelineResponseHeaders
+        {
+            public override bool TryGetValue(string name, out string? value) { value = null; return false; }
+            public override bool TryGetValues(string name, out IEnumerable<string>? values) { values = null; return false; }
+            public override IEnumerator<KeyValuePair<string, string>> GetEnumerator() => Enumerable.Empty<KeyValuePair<string, string>>().GetEnumerator();
+        }
+    }
+
+    private sealed class ScriptedChatClient(IReadOnlyList<Func<CancellationToken, Task<ChatResponse>>> steps) : IChatClient
+    {
+        public int CallCount { get; private set; }
+
+        public Task<ChatResponse> GetResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            CancellationToken cancellationToken = default)
+        {
+            var idx = Math.Min(CallCount, steps.Count - 1);
+            CallCount++;
+            return steps[idx](cancellationToken);
+        }
+
+        public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            await Task.CompletedTask;
+            yield break;
+        }
+
+        public object? GetService(Type serviceType, object? serviceKey = null) => null;
+        public void Dispose() { }
     }
 
     private sealed class FakeChatClient(string replyText) : IChatClient

@@ -57,6 +57,9 @@ processors:
           # Mask URL userinfo credentials (e.g. postgres://user:pass@host, https://user:token@host)
           - replace_all_patterns(span.attributes, "value", "(?i)\\b((?:https?|postgres(?:ql)?|mysql|mongodb(?:\\+srv)?|redis|rediss|amqps?|mssql|sqlserver)://)[^:/\\s@\"']+:[^@/\\s\"']+(@)", "$$1[REDACTED]$$2")
 
+          # Mask Azure SAS signatures in query strings (?sig=... / &sig=...)
+          - replace_all_patterns(span.attributes, "value", "(?i)([?&]sig=)[A-Za-z0-9%+/=_-]{16,}", "$$1[REDACTED]")
+
           # Mask key=value secrets in connection strings / query params / env dumps (quoted and unquoted)
           # Note: $$1 escapes $1 for OTel Collector's YAML env expansion.
           - replace_all_patterns(span.attributes, "value", "(?i)\\b(AccountKey|SharedAccessKey|Password|Pwd|ClientSecret|ApiKey|api_key|access_token|secret_key|refresh_token)\\s*=\\s*\"[^\"\\r\\n]+\"", "$$1=\"[REDACTED]\"")
@@ -77,6 +80,7 @@ processors:
           - replace_pattern(span.status.message, "(?i)\\bBearer\\s+[A-Za-z0-9\\-._~+/]+=*", "Bearer [REDACTED]")
           - replace_pattern(span.status.message, "(?i)\\bBasic\\s+[A-Za-z0-9+/=]{12,}", "Basic [REDACTED]")
           - replace_pattern(span.status.message, "(?i)\\b((?:https?|postgres(?:ql)?|mysql|mongodb(?:\\+srv)?|redis|rediss|amqps?|mssql|sqlserver)://)[^:/\\s@\"']+:[^@/\\s\"']+(@)", "$$1[REDACTED]$$2")
+          - replace_pattern(span.status.message, "(?i)([?&]sig=)[A-Za-z0-9%+/=_-]{16,}", "$$1[REDACTED]")
           - replace_pattern(span.status.message, "(?i)\\b(AccountKey|SharedAccessKey|Password|Pwd|ClientSecret|ApiKey|api_key|access_token|secret_key|refresh_token)\\s*=\\s*\"[^\"\\r\\n]+\"", "$$1=\"[REDACTED]\"")
           - replace_pattern(span.status.message, "(?i)\\b(AccountKey|SharedAccessKey|Password|Pwd|ClientSecret|ApiKey|api_key|access_token|secret_key|refresh_token)\\s*=\\s*'[^'\\r\\n]+'", "$$1='[REDACTED]'")
           - replace_pattern(span.status.message, "(?i)\\b(AccountKey|SharedAccessKey|Password|Pwd|ClientSecret|ApiKey|api_key|access_token|secret_key|refresh_token)\\s*=\\s*[^;\\s\"'&,}\\]]+", "$$1=[REDACTED]")
@@ -96,6 +100,7 @@ processors:
           - replace_all_patterns(spanevent.attributes, "value", "(?i)\\bBearer\\s+[A-Za-z0-9\\-._~+/]+=*", "Bearer [REDACTED]")
           - replace_all_patterns(spanevent.attributes, "value", "(?i)\\bBasic\\s+[A-Za-z0-9+/=]{12,}", "Basic [REDACTED]")
           - replace_all_patterns(spanevent.attributes, "value", "(?i)\\b((?:https?|postgres(?:ql)?|mysql|mongodb(?:\\+srv)?|redis|rediss|amqps?|mssql|sqlserver)://)[^:/\\s@\"']+:[^@/\\s\"']+(@)", "$$1[REDACTED]$$2")
+          - replace_all_patterns(spanevent.attributes, "value", "(?i)([?&]sig=)[A-Za-z0-9%+/=_-]{16,}", "$$1[REDACTED]")
           - replace_all_patterns(spanevent.attributes, "value", "(?i)\\b(AccountKey|SharedAccessKey|Password|Pwd|ClientSecret|ApiKey|api_key|access_token|secret_key|refresh_token)\\s*=\\s*\"[^\"\\r\\n]+\"", "$$1=\"[REDACTED]\"")
           - replace_all_patterns(spanevent.attributes, "value", "(?i)\\b(AccountKey|SharedAccessKey|Password|Pwd|ClientSecret|ApiKey|api_key|access_token|secret_key|refresh_token)\\s*=\\s*'[^'\\r\\n]+'", "$$1='[REDACTED]'")
           - replace_all_patterns(spanevent.attributes, "value", "(?i)\\b(AccountKey|SharedAccessKey|Password|Pwd|ClientSecret|ApiKey|api_key|access_token|secret_key|refresh_token)\\s*=\\s*[^;\\s\"'&,}\\]]+", "$$1=[REDACTED]")

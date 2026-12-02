@@ -3,6 +3,7 @@ using System.Text.Encodings.Web;
 using System.Text.Json;
 using CopilotTelemetryAdvisor.Core.Models;
 using CopilotTelemetryAdvisor.Core.Options;
+using CopilotTelemetryAdvisor.Core.Security;
 
 namespace CopilotTelemetryAdvisor.Core.Ingest;
 
@@ -163,8 +164,9 @@ public sealed class OtlpJsonlParser
             GetString(attrs, "gen_ai.output.messages") ?? GetString(attrs, "gen_ai.completion"),
             eventCompletions);
 
-        inputMessages = Truncate(inputMessages, _options.MaxMessageLength);
-        outputMessages = Truncate(outputMessages, _options.MaxMessageLength);
+        var safeStatusMessage = Sanitize(statusMessage);
+        inputMessages = Truncate(Sanitize(inputMessages), _options.MaxMessageLength);
+        outputMessages = Truncate(Sanitize(outputMessages), _options.MaxMessageLength);
 
         ParsedToolCall? toolCall = null;
         var toolName = GetString(attrs, "gen_ai.tool.name");
@@ -177,7 +179,7 @@ public sealed class OtlpJsonlParser
                 ? toolName
                 : InferToolNameFromSpanName(spanName);
 
-            var errorType = GetString(attrs, "error.type");
+            var errorType = Sanitize(GetString(attrs, "error.type"));
             var toolErrorFlag = GetString(attrs, "gen_ai.tool.call.error");
             var isError = string.Equals(statusCode, "ERROR", StringComparison.OrdinalIgnoreCase)
                 || !string.IsNullOrWhiteSpace(errorType)
@@ -188,9 +190,9 @@ public sealed class OtlpJsonlParser
                 ToolName = resolvedToolName,
                 ToolCallId = GetString(attrs, "gen_ai.tool.call.id"),
                 IsError = isError,
-                ErrorType = errorType ?? (isError ? Truncate(statusMessage, 200) : null),
-                ArgumentsExcerpt = Truncate(GetString(attrs, "gen_ai.tool.call.arguments"), _options.MaxToolExcerptLength),
-                ResultExcerpt = Truncate(GetString(attrs, "gen_ai.tool.call.result"), _options.MaxToolExcerptLength)
+                ErrorType = errorType ?? (isError ? Truncate(safeStatusMessage, 200) : null),
+                ArgumentsExcerpt = Truncate(Sanitize(GetString(attrs, "gen_ai.tool.call.arguments")), _options.MaxToolExcerptLength),
+                ResultExcerpt = Truncate(Sanitize(GetString(attrs, "gen_ai.tool.call.result")), _options.MaxToolExcerptLength)
             };
         }
 
@@ -200,7 +202,7 @@ public sealed class OtlpJsonlParser
         foreach (var (k, v) in attrs)
         {
             if (LargeOrPromotedAttributeKeys.Contains(k)) continue;
-            filtered[k] = Truncate(v, 500) ?? string.Empty;
+            filtered[k] = Truncate(Sanitize(v), 500) ?? string.Empty;
         }
         if (filtered.Count > 0)
         {
@@ -225,7 +227,7 @@ public sealed class OtlpJsonlParser
             EndTimeUtc = endUtc,
             DurationMs = durationMs,
             StatusCode = statusCode,
-            StatusMessage = Truncate(statusMessage, 2000),
+            StatusMessage = Truncate(safeStatusMessage, 2000),
             InputTokens = inputTokens,
             OutputTokens = outputTokens,
             CacheReadInputTokens = cacheReadTokens,
@@ -510,6 +512,9 @@ public sealed class OtlpJsonlParser
         if (primary.Contains(secondary, StringComparison.Ordinal)) return primary;
         return primary + "\n" + secondary;
     }
+
+    private string? Sanitize(string? value) =>
+        _options.EnableDefenseInDepthRedaction ? SecretRedactor.Redact(value) : value;
 
     private static string? Truncate(string? value, int maxLen) =>
         TextSafety.Truncate(value, maxLen, "...(truncated)");

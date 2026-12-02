@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using CopilotTelemetryAdvisor.Core.Models;
 using CopilotTelemetryAdvisor.Core.Options;
+using CopilotTelemetryAdvisor.Core.Security;
 
 namespace CopilotTelemetryAdvisor.Core.Advice;
 
@@ -39,6 +40,10 @@ public sealed class AdvicePromptBuilder
         sb.AppendLine(string.Create(inv, $"- セッション数: {o.TotalSessions} / chat ターン数: {o.TotalChatTurns} / ツール呼出: {o.TotalToolCalls} (エラー: {o.TotalToolErrors})"));
         sb.AppendLine(string.Create(inv, $"- 総トークン (chat のみ): input={o.TotalInputTokens:N0}, output={o.TotalOutputTokens:N0}, cache_read={o.TotalCacheReadInputTokens:N0}"));
         sb.AppendLine(string.Create(inv, $"- 加重キャッシュヒット率: {o.WeightedCacheHitRatePct:F2}%"));
+        if (o.AvgChatLatencyMs > 0)
+        {
+            sb.AppendLine(string.Create(inv, $"- 平均チャット応答時間: {o.AvgChatLatencyMs:F0} ms"));
+        }
         sb.AppendLine(string.Create(inv, $"- 抽出対象: 全 {report.Selection.AnalyzedSessions} セッション中 ルール該当 {report.Selection.FlaggedSessions} 件 → 上位 {report.Selection.SelectedSessions} 件 (上位 {report.Selection.ConfiguredTopPercent:F1}%)"));
         sb.AppendLine();
 
@@ -49,15 +54,46 @@ public sealed class AdvicePromptBuilder
         }
         else
         {
-            sb.AppendLine("| model | tier | turns | sessions | input_tok | output_tok | cache_read_tok | weighted_cache_% |");
-            sb.AppendLine("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |");
+            bool hasLatency = report.Models.Any(m => m.AvgLatencyMs > 0 || m.P95LatencyMs > 0);
+            if (hasLatency)
+            {
+                sb.AppendLine("| model | tier | turns | sessions | input_tok | output_tok | cache_read_tok | weighted_cache_% | avg_ms | p95_ms |");
+                sb.AppendLine("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
+            }
+            else
+            {
+                sb.AppendLine("| model | tier | turns | sessions | input_tok | output_tok | cache_read_tok | weighted_cache_% |");
+                sb.AppendLine("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |");
+            }
+
             foreach (var m in report.Models)
             {
-                sb.AppendLine(string.Create(inv,
-                    $"| {TextSafety.EscapeMarkdownTableCell(m.Model)} | {TextSafety.EscapeMarkdownTableCell(m.Tier)} | {m.ChatTurns} | {m.SessionCount} | {m.InputTokens} | {m.OutputTokens} | {m.CacheReadInputTokens} | {m.WeightedCacheHitRatePct:F2}% |"));
+                if (hasLatency)
+                {
+                    sb.AppendLine(string.Create(inv,
+                        $"| {TextSafety.EscapeMarkdownTableCell(m.Model)} | {TextSafety.EscapeMarkdownTableCell(m.Tier)} | {m.ChatTurns} | {m.SessionCount} | {m.InputTokens} | {m.OutputTokens} | {m.CacheReadInputTokens} | {m.WeightedCacheHitRatePct:F2}% | {m.AvgLatencyMs:F0} | {m.P95LatencyMs} |"));
+                }
+                else
+                {
+                    sb.AppendLine(string.Create(inv,
+                        $"| {TextSafety.EscapeMarkdownTableCell(m.Model)} | {TextSafety.EscapeMarkdownTableCell(m.Tier)} | {m.ChatTurns} | {m.SessionCount} | {m.InputTokens} | {m.OutputTokens} | {m.CacheReadInputTokens} | {m.WeightedCacheHitRatePct:F2}% |"));
+                }
             }
         }
         sb.AppendLine();
+
+        if (report.Clients is { Count: > 1 })
+        {
+            sb.AppendLine("## クライアント別利用状況");
+            sb.AppendLine("| client | sessions | turns | tool_errors | input_tok | weighted_cache_% |");
+            sb.AppendLine("| --- | ---: | ---: | ---: | ---: | ---: |");
+            foreach (var c in report.Clients)
+            {
+                sb.AppendLine(string.Create(inv,
+                    $"| {TextSafety.EscapeMarkdownTableCell(c.SourceClient)} | {c.SessionCount} | {c.ChatTurns} | {c.ToolErrors} | {c.InputTokens} | {c.WeightedCacheHitRatePct:F2}% |"));
+            }
+            sb.AppendLine();
+        }
 
         sb.AppendLine("## エラー発生ツール上位");
         if (report.TopFailedTools.Count == 0)
@@ -114,7 +150,10 @@ public sealed class AdvicePromptBuilder
 
                 var headerLine = $"## FILE: `{asset.RelativePath}` ({asset.Kind})";
                 int maxForFile = Math.Min(maxPerFile, Math.Max(120, remaining - headerLine.Length - 24));
-                var excerpt = BuildMarkdownBudgetExcerpt(asset.Content, maxForFile, out var fileWasTruncated);
+                var safeContent = _options.RedactPromptSecrets
+                    ? SecretRedactor.RedactNonNull(asset.Content)
+                    : asset.Content;
+                var excerpt = BuildMarkdownBudgetExcerpt(safeContent, maxForFile, out var fileWasTruncated);
                 if (fileWasTruncated) truncated = true;
 
                 var fence = TextSafety.ComputeMarkdownFence(excerpt, minBackticks: 3);
@@ -171,7 +210,9 @@ public sealed class AdvicePromptBuilder
             }
         }
 
-        var userPrompt = sb.ToString();
+        var userPrompt = _options.RedactPromptSecrets
+            ? SecretRedactor.RedactNonNull(sb.ToString())
+            : sb.ToString();
         var totalChars = systemPrompt.Length + userPrompt.Length;
         // Rough conservative token estimate for mixed Japanese + English (~2.5 chars/token)
         var estTokens = (int)Math.Ceiling(totalChars / 2.5);
@@ -220,8 +261,11 @@ public sealed class AdvicePromptBuilder
         var inv = CultureInfo.InvariantCulture;
         var sb = new StringBuilder();
         sb.AppendLine($"## Session `{s.SessionId}` (score={s.InefficiencyScore}, client={s.SourceClient}, model={s.PrimaryModel}[{s.PrimaryModelTier}])");
+        var durSuffix = s.TotalDurationMs > 0
+            ? string.Create(inv, $", duration={s.TotalDurationMs:N0}ms")
+            : string.Empty;
         sb.AppendLine(string.Create(inv,
-            $"- metrics: chat_turns={s.ChatTurns}, tools={s.ToolCallCount} (errors={s.ToolErrorCount}, max_same_tool={s.MaxConsecutiveSameToolCalls} '{s.MostRepeatedToolName ?? "-"}', max_err_streak={s.MaxConsecutiveToolErrors}), input={s.TotalInputTokens:N0}, output={s.TotalOutputTokens:N0}, cache_hit={s.WeightedCacheHitRatePct:F1}%"));
+            $"- metrics: chat_turns={s.ChatTurns}, tools={s.ToolCallCount} (errors={s.ToolErrorCount}, max_same_tool={s.MaxConsecutiveSameToolCalls} '{s.MostRepeatedToolName ?? "-"}', max_err_streak={s.MaxConsecutiveToolErrors}), input={s.TotalInputTokens:N0}, output={s.TotalOutputTokens:N0}, cache_hit={s.WeightedCacheHitRatePct:F1}%{durSuffix}"));
         sb.AppendLine("- triggered_rules:");
         foreach (var r in s.TriggeredRules)
         {

@@ -36,7 +36,8 @@ copilot-telemetry-advisor/
 │   └── config.yaml                     # OTLP HTTP 受信・マスキング・属性削除・JSONL ローテーション設定
 ├── docs/
 │   ├── vscode-settings.example.json    # VS Code ユーザー設定テンプレート
-│   └── copilot-cli-otel.md             # Copilot CLI 環境変数ガイド
+│   ├── copilot-cli-otel.md             # Copilot CLI 環境変数ガイド
+│   └── examples/                       # 収集 JSONL・分析 JSON・サマリー MD・AI 改善提案 MD の出力例一式
 ├── scripts/
 │   ├── setup-otelcol.ps1               # otelcol-contrib.exe 取得・SHA256 検証・config validate・Windows サービス登録
 │   └── test-otlp.ps1                   # 擬似 OTLP トレース送信＆マスキング・属性除去の自動検証
@@ -246,6 +247,17 @@ dotnet run --project src/CopilotTelemetryAdvisor.Cli -- advise `
 3. 頻出パターン・ツール失敗連鎖からの新規 `SKILL.md` / `.prompt.md` 候補
 4. モデル使い分け・加重キャッシュヒット率改善ガイドライン見直し案
 5. 優先アクションチェックリスト（P0 / P1）
+
+---
+
+## 収集データ・出力レポートのサンプル例
+
+実際に収集される JSONL と、Phase 2 / Phase 3 で生成されるレポートの具体例は [docs/examples/README.md](docs/examples/README.md) にまとめています。
+
+- [docs/examples/traces.example.jsonl](docs/examples/traces.example.jsonl) — マスキング済み OTLP JSONL 収集例（10 セッション・46 スパン）
+- [docs/examples/analysis.example.json](docs/examples/analysis.example.json) — Phase 2 `analyze` の構造化 JSON 出力例
+- [docs/examples/summary.example.md](docs/examples/summary.example.md) — Phase 2 `analyze` の週次サマリー Markdown 出力例
+- [docs/examples/advice.example.md](docs/examples/advice.example.md) — Phase 3 `advise` の AI 改善提案レポート出力例
 
 ---
 

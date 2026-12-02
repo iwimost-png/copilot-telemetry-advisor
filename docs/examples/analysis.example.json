@@ -1,0 +1,347 @@
+{
+  "generatedAtUtc": "2026-12-02T21:52:14.040Z",
+  "fromUtc": "2026-12-01T00:00:00.000Z",
+  "toUtc": "2026-12-04T00:00:00.000Z",
+  "overall": {
+    "totalSessions": 10,
+    "totalChatTurns": 25,
+    "totalToolCalls": 11,
+    "totalToolErrors": 5,
+    "totalInputTokens": 403700,
+    "totalOutputTokens": 12630,
+    "totalCacheReadInputTokens": 199688,
+    "totalCacheCreationInputTokens": 0,
+    "weightedCacheHitRatePct": 49.46
+  },
+  "models": [
+    {
+      "model": "claude-sonnet-4",
+      "tier": "standard",
+      "chatTurns": 16,
+      "sessionCount": 4,
+      "inputTokens": 335500,
+      "outputTokens": 9170,
+      "cacheReadInputTokens": 146188,
+      "cacheCreationInputTokens": 0,
+      "weightedCacheHitRatePct": 43.57,
+      "avgInputTokensPerTurn": 20968.8,
+      "avgOutputTokensPerTurn": 573.1
+    },
+    {
+      "model": "gpt-4.1",
+      "tier": "standard",
+      "chatTurns": 4,
+      "sessionCount": 2,
+      "inputTokens": 42500,
+      "outputTokens": 2150,
+      "cacheReadInputTokens": 36000,
+      "cacheCreationInputTokens": 0,
+      "weightedCacheHitRatePct": 84.71,
+      "avgInputTokensPerTurn": 10625,
+      "avgOutputTokensPerTurn": 537.5
+    },
+    {
+      "model": "gpt-4.1-mini",
+      "tier": "light",
+      "chatTurns": 3,
+      "sessionCount": 2,
+      "inputTokens": 17000,
+      "outputTokens": 860,
+      "cacheReadInputTokens": 13900,
+      "cacheCreationInputTokens": 0,
+      "weightedCacheHitRatePct": 81.76,
+      "avgInputTokensPerTurn": 5666.7,
+      "avgOutputTokensPerTurn": 286.7
+    },
+    {
+      "model": "o3-mini",
+      "tier": "light",
+      "chatTurns": 1,
+      "sessionCount": 1,
+      "inputTokens": 4500,
+      "outputTokens": 310,
+      "cacheReadInputTokens": 3600,
+      "cacheCreationInputTokens": 0,
+      "weightedCacheHitRatePct": 80,
+      "avgInputTokensPerTurn": 4500,
+      "avgOutputTokensPerTurn": 310
+    },
+    {
+      "model": "claude-opus-4",
+      "tier": "high",
+      "chatTurns": 1,
+      "sessionCount": 1,
+      "inputTokens": 4200,
+      "outputTokens": 140,
+      "cacheReadInputTokens": 0,
+      "cacheCreationInputTokens": 0,
+      "weightedCacheHitRatePct": 0,
+      "avgInputTokensPerTurn": 4200,
+      "avgOutputTokensPerTurn": 140
+    }
+  ],
+  "topFailedTools": [
+    {
+      "toolName": "run_in_terminal",
+      "totalCalls": 9,
+      "errorCount": 3,
+      "errorRatePct": 33.33
+    },
+    {
+      "toolName": "apply_patch",
+      "totalCalls": 2,
+      "errorCount": 2,
+      "errorRatePct": 100
+    }
+  ],
+  "selection": {
+    "analyzedSessions": 10,
+    "flaggedSessions": 3,
+    "selectedSessions": 3,
+    "configuredTopPercent": 30
+  },
+  "inefficientSessions": [
+    {
+      "sessionId": "sess-20261201-auth-refactor",
+      "sourceClient": "vscode-chat",
+      "startedAtUtc": "2026-12-01T01:00:00.000Z",
+      "endedAtUtc": "2026-12-01T01:03:00.000Z",
+      "primaryModel": "claude-sonnet-4",
+      "primaryModelTier": "standard",
+      "inefficiencyScore": 73,
+      "chatTurns": 9,
+      "toolCallCount": 4,
+      "toolErrorCount": 3,
+      "maxConsecutiveSameToolCalls": 4,
+      "mostRepeatedToolName": "run_in_terminal",
+      "maxConsecutiveToolErrors": 3,
+      "totalInputTokens": 99000,
+      "totalOutputTokens": 3600,
+      "totalCacheReadInputTokens": 65088,
+      "maxSingleTurnInputTokens": 13400,
+      "weightedCacheHitRatePct": 65.75,
+      "triggeredRules": [
+        {
+          "ruleId": "R1_HIGH_TURN_COUNT",
+          "category": "迷走・手戻りセッション",
+          "score": 28,
+          "reason": "1セッション内の chat ターン数が 9 回（閾値 8 回超過）"
+        },
+        {
+          "ruleId": "R2_TOOL_FAILURE_CHAIN",
+          "category": "ツール失敗連鎖",
+          "score": 45,
+          "reason": "ツールエラー 3 回（閾値 2 回） / 連続エラー最大 3 回 / 同一ツール 'run_in_terminal' を 4 回連続実行"
+        }
+      ],
+      "failedTools": [
+        {
+          "toolName": "run_in_terminal",
+          "startTimeUtc": "2026-12-01T01:00:40.000Z",
+          "errorType": "Command exited with code 1",
+          "argumentsExcerpt": "{\"command\":\"dotnet test tests/Auth.Tests.csproj\"}",
+          "resultExcerpt": "error CS0246: The type or namespace name ITokenValidator could not be found"
+        },
+        {
+          "toolName": "run_in_terminal",
+          "startTimeUtc": "2026-12-01T01:01:10.000Z",
+          "errorType": "Command exited with code 1",
+          "argumentsExcerpt": "{\"command\":\"dotnet test tests/Auth.Tests.csproj\"}",
+          "resultExcerpt": "System.InvalidOperationException: Unable to resolve service for type ITokenClock"
+        },
+        {
+          "toolName": "run_in_terminal",
+          "startTimeUtc": "2026-12-01T01:01:40.000Z",
+          "errorType": "Command exited with code 1",
+          "argumentsExcerpt": "{\"command\":\"dotnet test tests/Auth.Tests.csproj\"}",
+          "resultExcerpt": "Failed: 2 tests in JwtRefreshTests (missing appsettings.Test.json)"
+        }
+      ],
+      "turnExcerpts": [
+        {
+          "turnIndex": 1,
+          "startTimeUtc": "2026-12-01T01:00:15.000Z",
+          "model": "claude-sonnet-4",
+          "inputTokens": 8600,
+          "outputTokens": 400,
+          "cacheReadInputTokens": 0,
+          "inputExcerpt": "[{\"role\":\"user\",\"content\":\"AuthService のトークン検証をリファクタして。テスト用ヘッダ Authorization: Bearer [REDACTED] と PAT [REDACTED] はモックに置き換えて\"}]",
+          "outputExcerpt": "[{\"role\":\"assistant\",\"content\":\"修正を適用しテストを再実行します。\"}]"
+        },
+        {
+          "turnIndex": 3,
+          "startTimeUtc": "2026-12-01T01:00:45.000Z",
+          "model": "claude-sonnet-4",
+          "inputTokens": 9800,
+          "outputTokens": 400,
+          "cacheReadInputTokens": 7056,
+          "inputExcerpt": "[{\"role\":\"user\",\"content\":\"続行して修正 (turn 3)\"}]",
+          "outputExcerpt": "[{\"role\":\"assistant\",\"content\":\"修正を適用しテストを再実行します。\"}]"
+        },
+        {
+          "turnIndex": 4,
+          "startTimeUtc": "2026-12-01T01:01:00.000Z",
+          "model": "claude-sonnet-4",
+          "inputTokens": 10400,
+          "outputTokens": 400,
+          "cacheReadInputTokens": 7488,
+          "inputExcerpt": "[{\"role\":\"user\",\"content\":\"dotnet test が CS0246 と DI 登録漏れで落ちているので修正して\"}]",
+          "outputExcerpt": "[{\"role\":\"assistant\",\"content\":\"修正を適用しテストを再実行します。\"}]"
+        },
+        {
+          "turnIndex": 6,
+          "startTimeUtc": "2026-12-01T01:01:30.000Z",
+          "model": "claude-sonnet-4",
+          "inputTokens": 11600,
+          "outputTokens": 400,
+          "cacheReadInputTokens": 8352,
+          "inputExcerpt": "[{\"role\":\"user\",\"content\":\"続行して修正 (turn 6)\"}]",
+          "outputExcerpt": "[{\"role\":\"assistant\",\"content\":\"修正を適用しテストを再実行します。\"}]"
+        },
+        {
+          "turnIndex": 7,
+          "startTimeUtc": "2026-12-01T01:01:45.000Z",
+          "model": "claude-sonnet-4",
+          "inputTokens": 12200,
+          "outputTokens": 400,
+          "cacheReadInputTokens": 8784,
+          "inputExcerpt": "[{\"role\":\"user\",\"content\":\"続行して修正 (turn 7)\"}]",
+          "outputExcerpt": "[{\"role\":\"assistant\",\"content\":\"修正を適用しテストを再実行します。\"}]"
+        },
+        {
+          "turnIndex": 9,
+          "startTimeUtc": "2026-12-01T01:02:15.000Z",
+          "model": "claude-sonnet-4",
+          "inputTokens": 13400,
+          "outputTokens": 400,
+          "cacheReadInputTokens": 9648,
+          "inputExcerpt": "[{\"role\":\"user\",\"content\":\"ようやくテスト通った。最終差分を整理して\"}]",
+          "outputExcerpt": "[{\"role\":\"assistant\",\"content\":\"修正を適用しテストを再実行します。\"}]"
+        }
+      ]
+    },
+    {
+      "sessionId": "sess-20261201-legacy-migration",
+      "sourceClient": "vscode-chat",
+      "startedAtUtc": "2026-12-01T04:00:00.000Z",
+      "endedAtUtc": "2026-12-01T04:01:35.000Z",
+      "primaryModel": "claude-sonnet-4",
+      "primaryModelTier": "standard",
+      "inefficiencyScore": 65,
+      "chatTurns": 3,
+      "toolCallCount": 2,
+      "toolErrorCount": 2,
+      "maxConsecutiveSameToolCalls": 2,
+      "mostRepeatedToolName": "apply_patch",
+      "maxConsecutiveToolErrors": 2,
+      "totalInputTokens": 182000,
+      "totalOutputTokens": 2400,
+      "totalCacheReadInputTokens": 34000,
+      "maxSingleTurnInputTokens": 62000,
+      "weightedCacheHitRatePct": 18.68,
+      "triggeredRules": [
+        {
+          "ruleId": "R2_TOOL_FAILURE_CHAIN",
+          "category": "ツール失敗連鎖",
+          "score": 25,
+          "reason": "ツールエラー 2 回（閾値 2 回） / 連続エラー最大 2 回"
+        },
+        {
+          "ruleId": "R3_CONTEXT_BLOAT_OR_LOW_CACHE",
+          "category": "コンテキスト肥大・キャッシュ効率低下",
+          "score": 40,
+          "reason": "セッション総入力トークン 182,000（閾値 150,000） / 単一ターン最大入力 62,000（閾値 50,000） / 加重キャッシュヒット率 18.7%（閾値 40.0% 未満）"
+        }
+      ],
+      "failedTools": [
+        {
+          "toolName": "apply_patch",
+          "startTimeUtc": "2026-12-01T04:00:15.000Z",
+          "errorType": "Patch context mismatch",
+          "argumentsExcerpt": "{\"file\":\"src/Legacy/OrderController.cs\"}",
+          "resultExcerpt": "Patch failed: target context mismatch (CRLF vs LF)"
+        },
+        {
+          "toolName": "apply_patch",
+          "startTimeUtc": "2026-12-01T04:00:40.000Z",
+          "errorType": "Patch hunk not found",
+          "argumentsExcerpt": "{\"file\":\"src/Legacy/OrderController.cs\"}",
+          "resultExcerpt": "Patch failed: target hunk not found"
+        }
+      ],
+      "turnExcerpts": [
+        {
+          "turnIndex": 1,
+          "startTimeUtc": "2026-12-01T04:00:02.000Z",
+          "model": "claude-sonnet-4",
+          "inputTokens": 58000,
+          "outputTokens": 750,
+          "cacheReadInputTokens": 8000,
+          "inputExcerpt": "[{\"role\":\"user\",\"content\":\"リポジトリ全体のレガシーコントローラ20ファイルとマイグレーションSQL全文を読み込んで一括移行案を作って\"}]",
+          "outputExcerpt": "[{\"role\":\"assistant\",\"content\":\"20ファイルの構造を分析しました。まずOrderControllerから移行します。\"}]"
+        },
+        {
+          "turnIndex": 2,
+          "startTimeUtc": "2026-12-01T04:00:25.000Z",
+          "model": "claude-sonnet-4",
+          "inputTokens": 62000,
+          "outputTokens": 820,
+          "cacheReadInputTokens": 12000,
+          "inputExcerpt": "[{\"role\":\"user\",\"content\":\"別フォルダのDTO定義も全部追加で貼ったので再パッチして\"}]",
+          "outputExcerpt": "[{\"role\":\"assistant\",\"content\":\"ファイル全体を再読み込みして再試行します。\"}]"
+        },
+        {
+          "turnIndex": 3,
+          "startTimeUtc": "2026-12-01T04:00:55.000Z",
+          "model": "claude-sonnet-4",
+          "inputTokens": 62000,
+          "outputTokens": 830,
+          "cacheReadInputTokens": 14000,
+          "inputExcerpt": "[{\"role\":\"user\",\"content\":\"行番号を確認して最小差分で直して\"}]",
+          "outputExcerpt": "[{\"role\":\"assistant\",\"content\":\"最小差分で適用しました。\"}]"
+        }
+      ]
+    },
+    {
+      "sessionId": "sess-20261202-typo-fix",
+      "sourceClient": "vscode-chat",
+      "startedAtUtc": "2026-12-02T02:00:00.000Z",
+      "endedAtUtc": "2026-12-02T02:00:03.900Z",
+      "primaryModel": "claude-opus-4",
+      "primaryModelTier": "high",
+      "inefficiencyScore": 35,
+      "chatTurns": 1,
+      "toolCallCount": 0,
+      "toolErrorCount": 0,
+      "maxConsecutiveSameToolCalls": 0,
+      "mostRepeatedToolName": null,
+      "maxConsecutiveToolErrors": 0,
+      "totalInputTokens": 4200,
+      "totalOutputTokens": 140,
+      "totalCacheReadInputTokens": 0,
+      "maxSingleTurnInputTokens": 4200,
+      "weightedCacheHitRatePct": 0,
+      "triggeredRules": [
+        {
+          "ruleId": "R4_OVERPROVISIONED_MODEL",
+          "category": "モデル過剰選択",
+          "score": 35,
+          "reason": "高単価モデル 'claude-opus-4' を軽量タスクで使用（chat=1ターン, tool=0回, 出力=140 tokens）"
+        }
+      ],
+      "failedTools": [],
+      "turnExcerpts": [
+        {
+          "turnIndex": 1,
+          "startTimeUtc": "2026-12-02T02:00:01.000Z",
+          "model": "claude-opus-4",
+          "inputTokens": 4200,
+          "outputTokens": 140,
+          "cacheReadInputTokens": 0,
+          "inputExcerpt": "[{\"role\":\"user\",\"content\":\"README の typo (recieve -> receive) を直してコミットメッセージ案を1行作って\"}]",
+          "outputExcerpt": "[{\"role\":\"assistant\",\"content\":\"docs: fix typo in README (recieve -> receive)\"}]"
+        }
+      ]
+    }
+  ]
+}

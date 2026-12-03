@@ -1,11 +1,17 @@
 <#
 .SYNOPSIS
-    Sends a synthetic GitHub Copilot OTLP/HTTP trace containing dummy secrets and
-    gen_ai.tool.definitions to 127.0.0.1:4318 and verifies that otelcol-contrib
-    masks all secrets to [REDACTED] and strips gen_ai.tool.definitions in the output JSONL.
+    Sends a synthetic GitHub Copilot OTLP/HTTP or OTLP/HTTPS trace containing dummy secrets and
+    gen_ai.tool.definitions and verifies that otelcol-contrib masks all secrets to [REDACTED]
+    and strips gen_ai.tool.definitions in the output JSONL.
 
 .DESCRIPTION
     Compatible with Windows PowerShell 5.1 and PowerShell 7+.
+    Never disables TLS certificate validation (-SkipCertificateCheck / curl -k are never used).
+    For HTTPS endpoints:
+      - Without -CaCertPath: verifies the server certificate against the Windows OS trust store
+        (e.g. Cert:\CurrentUser\Root after running scripts\client\setup-copilot-otel.ps1).
+      - With -CaCertPath: verifies the server certificate strictly against the given ca.pem via
+        curl.exe --cacert (useful for self-contained verification on the server itself).
     Automatically resolves the JSONL output path from:
       1. -OutputPath parameter (if explicitly provided)
       2. $env:COPILOT_OTEL_OUTPUT_PATH
@@ -13,21 +19,36 @@
       4. Default <repo>\data\raw\traces.jsonl
 
 .EXAMPLE
+    # Local HTTP test
     .\scripts\test-otlp.ps1
 
 .EXAMPLE
-    .\scripts\test-otlp.ps1 -OutputPath "C:\ProgramData\copilot-telemetry-advisor\raw\traces.jsonl"
+    # Server-local self-contained HTTPS test (strict verification against ca.pem)
+    .\scripts\test-otlp.ps1 -Endpoint "https://localhost:4318/v1/traces" -CaCertPath ".\certs\ca.pem"
+
+.EXAMPLE
+    # Client PC remote HTTPS test (uses Cert:\CurrentUser\Root, skips local JSONL check)
+    .\scripts\test-otlp.ps1 -Endpoint "https://copilot-otel.internal:4318/v1/traces" -SkipOutputCheck
 #>
 [CmdletBinding()]
 param(
     [string]$Endpoint = "http://127.0.0.1:4318/v1/traces",
     [string]$OutputPath = "",
     [string]$ServiceName = "CopilotOtelCollector",
-    [int]$WaitSeconds = 8
+    [int]$WaitSeconds = 8,
+    [string]$CaCertPath = "",
+    [switch]$SkipOutputCheck
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
+
+# Ensure TLS 1.2 on Windows PowerShell 5.1
+try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+} catch {
+    # Managed by OS on newer runtimes
+}
 
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 
@@ -104,9 +125,40 @@ function Read-LinesShared {
     return $lines
 }
 
+$isHttps = ($Endpoint -match "(?i)^https://")
+$ResolvedCaCertPath = ""
+if (-not [string]::IsNullOrWhiteSpace($CaCertPath)) {
+    if (-not $isHttps) {
+        Write-Warning "-CaCertPath was specified for a non-HTTPS endpoint ($Endpoint); ignoring -CaCertPath."
+    } else {
+        if (-not (Test-Path -LiteralPath $CaCertPath)) {
+            throw "CA certificate file not found: $CaCertPath"
+        }
+        $ResolvedCaCertPath = (Resolve-Path -LiteralPath $CaCertPath).Path
+        $caHead = Get-Content -LiteralPath $ResolvedCaCertPath -Raw -Encoding UTF8
+        if ($caHead -match "-----BEGIN[^-\r\n]*PRIVATE\s+KEY-----") {
+            throw "Refusing to use private key as -CaCertPath: $ResolvedCaCertPath"
+        }
+        if ($caHead.IndexOf("-----BEGIN CERTIFICATE-----", [System.StringComparison]::Ordinal) -lt 0) {
+            throw "Invalid PEM CA certificate at -CaCertPath: $ResolvedCaCertPath"
+        }
+    }
+}
+
 $ResolvedOutputPath = Resolve-OutputFilePath -ExplicitPath $OutputPath -SvcName $ServiceName
 Write-Host "[Config] OTLP Endpoint : $Endpoint"
-Write-Host "[Config] JSONL Output  : $ResolvedOutputPath"
+if ($isHttps) {
+    if (-not [string]::IsNullOrWhiteSpace($ResolvedCaCertPath)) {
+        Write-Host "[Config] TLS Verify    : Strict PEM CA ($ResolvedCaCertPath)"
+    } else {
+        Write-Host "[Config] TLS Verify    : Strict OS Certificate Store (Cert:\CurrentUser\Root / LocalMachine\Root)"
+    }
+}
+if ($SkipOutputCheck) {
+    Write-Host "[Config] JSONL Output  : (skipped via -SkipOutputCheck)"
+} else {
+    Write-Host "[Config] JSONL Output  : $ResolvedOutputPath"
+}
 
 # Build unique trace & span identifiers
 $traceId = New-RandomHex -ByteCount 16
@@ -133,6 +185,7 @@ $dummyAwsKey     = "AKIAIOSFODNN7DUMMY99"
 $dummyPassword       = "SuperSecretDummyPass123!"
 $dummyQuotedPassword = "QuotedDummySecret456!"
 $dummyUrlPassword    = "UrlDummySecret789!"
+$dummyAzureSasSig    = "DummyAzureSasSig1234567890abcdef%2B%3D"
 $dummyStatusPassword = "StatusMsgDummyPass999!"
 $dummyEventGhp       = "ghp_EventLevelDummyToken9876543210fedcba"
 $dummyStatusKey      = "sk-ant-api03-DummyStatusErrorKey1234567890abcd"
@@ -142,7 +195,7 @@ $japaneseSample      = ([char]0x65E5).ToString() + ([char]0x672C).ToString() + (
 $chatPromptPayload = ConvertTo-Json -InputObject @(
     @{
         role = "user"
-        content = "Check auth ($japaneseSample) for $benignControl with $dummyGhp, $dummyFinePat, $dummyOpenAiKey, Authorization: Bearer $dummyBearerJwt, AWS=$dummyAwsKey, Password=$dummyPassword, ApiKey=`"$dummyQuotedPassword`", postgres://appuser:${dummyUrlPassword}@db.local:5432/app"
+        content = "Check auth ($japaneseSample) for $benignControl with $dummyGhp, $dummyFinePat, $dummyOpenAiKey, Authorization: Bearer $dummyBearerJwt, AWS=$dummyAwsKey, Password=$dummyPassword, ApiKey=`"$dummyQuotedPassword`", postgres://appuser:${dummyUrlPassword}@db.local:5432/app, https://acct.blob.core.windows.net/c/b?sv=2022-11-02&sig=${dummyAzureSasSig}&se=2026-12-31"
     }
 ) -Compress
 
@@ -252,18 +305,59 @@ $utf8Bytes = [System.Text.Encoding]::UTF8.GetBytes($jsonBody)
 
 Write-Host "[Send] Sending synthetic OTLP trace (traceId=$traceId) to $Endpoint ..."
 try {
-    $null = Invoke-RestMethod `
-        -Uri $Endpoint `
-        -Method Post `
-        -Body $utf8Bytes `
-        -ContentType "application/json; charset=utf-8" `
-        -TimeoutSec 10
-    Write-Host "[Send] HTTP POST succeeded." -ForegroundColor Green
+    if ($isHttps -and (-not [string]::IsNullOrWhiteSpace($ResolvedCaCertPath))) {
+        # Strict TLS handshake & SAN verification against explicit ca.pem (never uses -k / --insecure)
+        $curlCmd = Get-Command "curl.exe" -ErrorAction SilentlyContinue
+        if ($null -eq $curlCmd) {
+            throw "curl.exe was not found. Import '$ResolvedCaCertPath' into Cert:\CurrentUser\Root (via scripts\client\setup-copilot-otel.ps1) and re-run without -CaCertPath."
+        }
+        $tmpPayload = Join-Path ([System.IO.Path]::GetTempPath()) ("cta-otlp-" + [Guid]::NewGuid().ToString("N") + ".json")
+        $tmpResp = Join-Path ([System.IO.Path]::GetTempPath()) ("cta-resp-" + [Guid]::NewGuid().ToString("N") + ".txt")
+        try {
+            [System.IO.File]::WriteAllBytes($tmpPayload, $utf8Bytes)
+            $curlOut = & $curlCmd.Source -sS --max-time 10 --cacert $ResolvedCaCertPath `
+                -X POST -H "Content-Type: application/json; charset=utf-8" `
+                --data-binary "@$tmpPayload" `
+                -o $tmpResp -w "%{http_code}" $Endpoint 2>&1
+            $httpCode = ("$curlOut").Trim()
+            if ($LASTEXITCODE -ne 0 -or ($httpCode -notmatch "^2\d\d$")) {
+                $respBody = if (Test-Path -LiteralPath $tmpResp) { (Get-Content -LiteralPath $tmpResp -Raw -ErrorAction SilentlyContinue) } else { "" }
+                throw "curl.exe HTTPS POST failed (exit=$LASTEXITCODE, status=$httpCode): $respBody"
+            }
+            Write-Host "[Send] HTTPS POST succeeded with strict CA verification (HTTP $httpCode)." -ForegroundColor Green
+        } finally {
+            Remove-Item -LiteralPath $tmpPayload -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $tmpResp -Force -ErrorAction SilentlyContinue
+        }
+    } else {
+        # Uses Windows OS certificate store for HTTPS (strict TLS validation; never uses -SkipCertificateCheck)
+        $null = Invoke-RestMethod `
+            -Uri $Endpoint `
+            -Method Post `
+            -Body $utf8Bytes `
+            -ContentType "application/json; charset=utf-8" `
+            -TimeoutSec 10
+        if ($isHttps) {
+            Write-Host "[Send] HTTPS POST succeeded with strict OS certificate validation." -ForegroundColor Green
+        } else {
+            Write-Host "[Send] HTTP POST succeeded." -ForegroundColor Green
+        }
+    }
 } catch {
     Write-Host "[FAIL] Failed to send OTLP trace to $Endpoint." -ForegroundColor Red
     Write-Host "       Ensure otelcol-contrib is running (Windows Service 'CopilotOtelCollector' or foreground)." -ForegroundColor Yellow
+    if ($isHttps) {
+        Write-Host "       For HTTPS: confirm the server certificate SAN includes the target host/IP and the CA is trusted." -ForegroundColor Yellow
+    }
     Write-Host "       Error: $_" -ForegroundColor Red
     exit 1
+}
+
+if ($SkipOutputCheck) {
+    Write-Host ""
+    Write-Host "[SUCCESS] OTLP transmission passed (traceId=$traceId). Local JSONL verification skipped (-SkipOutputCheck)." -ForegroundColor Green
+    Write-Host "          To verify masking on the server, inspect traces.jsonl for traceId '$traceId'." -ForegroundColor Cyan
+    exit 0
 }
 
 # Wait for batch + file exporter flush
@@ -332,6 +426,7 @@ if ($matchedLines.Count -gt 0) {
         @{ Name = "Connection string password"; Value = $dummyPassword }
         @{ Name = "Quoted secret value (ApiKey=...)"; Value = $dummyQuotedPassword }
         @{ Name = "URL credential password"; Value = $dummyUrlPassword }
+        @{ Name = "Azure SAS signature (sig=...)"; Value = $dummyAzureSasSig }
         @{ Name = "SpanEvent secret (ghp_)"; Value = $dummyEventGhp }
         @{ Name = "Span status.message secret (sk-ant-)"; Value = $dummyStatusKey }
         @{ Name = "Span status.message password"; Value = $dummyStatusPassword }

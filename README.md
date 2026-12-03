@@ -33,14 +33,26 @@ GitHub Copilot（VS Code Chat / Copilot CLI）の OpenTelemetry（OTel）テレ�
 ```text
 copilot-telemetry-advisor/
 ├── otel-collector/
-│   └── config.yaml                     # OTLP HTTP 受信・マスキング・属性削除・JSONL ローテーション設定
+│   ├── config.yaml                     # ローカル HTTP 受信・マスキング・属性削除・JSONL ローテーション設定
+│   └── config.tls.yaml                 # チーム共有サーバー向け直接 TLS (HTTPS) 受信設定
 ├── docs/
-│   ├── vscode-settings.example.json    # VS Code ユーザー設定テンプレート
+│   ├── tls-setup.md                    # チーム共有サーバー向け独自 CA + 直接 TLS + クライアント 1 クリック配布ガイド
+│   ├── vscode-settings.example.json    # VS Code ユーザー設定テンプレート（ローカル HTTP 用）
 │   ├── copilot-cli-otel.md             # Copilot CLI 環境変数ガイド
 │   └── examples/                       # 収集 JSONL・分析 JSON・サマリー MD・AI 改善提案 MD の出力例一式
 ├── scripts/
-│   ├── setup-otelcol.ps1               # otelcol-contrib.exe 取得・SHA256 検証・config validate・Windows サービス登録
-│   └── test-otlp.ps1                   # 擬似 OTLP トレース送信＆マスキング・属性除去の自動検証
+│   ├── setup-otelcol.ps1               # otelcol-contrib.exe 取得・SHA256 検証・config validate・Windows サービス登録（-UseTls 対応）
+│   ├── test-otlp.ps1                   # 擬似 OTLP トレース送信＆マスキング・属性除去の自動検証（HTTP / HTTPS 両対応）
+│   ├── server/
+│   │   ├── generate-certs.ps1          # 独自ルート CA + SAN 付きサーバー証明書生成（OpenSSL 不要・PS 5.1 対応）
+│   │   └── build-client-bundle.ps1     # クライアント配布パッケージ（フォルダ / ZIP）自動生成＆秘密鍵混入検査
+│   └── client/
+│       ├── setup-copilot-otel.ps1      # 管理者権限不要のクライアント 1 クリック証明書・環境変数導入
+│       ├── setup-copilot-otel.cmd      # ダブルクリック用ランチャー
+│       ├── uninstall-copilot-otel.ps1  # クライアント証明書・環境変数の安全な解除
+│       └── uninstall-copilot-otel.cmd  # ダブルクリック用ランチャー
+├── certs/                              # (.gitignore) サーバー側で生成した独自 CA・サーバー証明書・秘密鍵
+├── dist/                               # (.gitignore) 生成したクライアント配布パッケージ・ZIP
 ├── tools/                              # (.gitignore) 取得した otelcol-contrib.exe の配置先
 ├── data/                               # (.gitignore) raw JSONL および SQLite DB の保存先
 ├── output/                             # (.gitignore) 分析 JSON・改善レポート出力先
@@ -50,6 +62,9 @@ copilot-telemetry-advisor/
 ---
 
 ## Phase 1: セットアップ・Windows サービス登録・疎通検証手順
+
+> **チーム共有サーバーで HTTPS (TLS) 受信＋メンバー PC へ 1 クリック配布する場合**  
+> 独自ルート CA の生成・`otel-collector/config.tls.yaml` による直接 TLS 終端・Windows ファイアウォール設定・クライアント配布パッケージ生成手順は **[docs/tls-setup.md](docs/tls-setup.md)** を参照してください（既存のローカル HTTP 構成・C# 本体・SQLite スキーマに影響を与えずに導入できます）。
 
 ### 1. `otelcol-contrib.exe` の導入と Windows サービス登録（推奨：管理者 PowerShell）
 

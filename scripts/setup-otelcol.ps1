@@ -23,6 +23,13 @@
 .EXAMPLE
     # Stop and remove the Windows Service (run as Administrator)
     .\scripts\setup-otelcol.ps1 -UnregisterService
+
+.EXAMPLE
+    # Validate & register Windows Service in team-shared HTTPS (TLS) mode (run as Administrator)
+    .\scripts\setup-otelcol.ps1 -UseTls -RegisterService `
+      -DataDir "C:\ProgramData\copilot-telemetry-advisor\raw" `
+      -CertFile "C:\ProgramData\copilot-telemetry-advisor\certs\server.crt" `
+      -KeyFile "C:\ProgramData\copilot-telemetry-advisor\certs\server.key"
 #>
 [CmdletBinding()]
 param(
@@ -31,6 +38,10 @@ param(
     [string]$DataDir = "",
     [string]$ConfigPath = "",
     [string]$ServiceName = "CopilotOtelCollector",
+    [switch]$UseTls,
+    [string]$CertFile = "",
+    [string]$KeyFile = "",
+    [int]$Port = 4318,
     [switch]$RegisterService,
     [switch]$NoStart,
     [switch]$UnregisterService,
@@ -72,7 +83,11 @@ if ([string]::IsNullOrWhiteSpace($DataDir)) {
     $DataDir = Join-Path $RepoRoot "data\raw"
 }
 if ([string]::IsNullOrWhiteSpace($ConfigPath)) {
-    $ConfigPath = Join-Path $RepoRoot "otel-collector\config.yaml"
+    if ($UseTls) {
+        $ConfigPath = Join-Path $RepoRoot "otel-collector\config.tls.yaml"
+    } else {
+        $ConfigPath = Join-Path $RepoRoot "otel-collector\config.yaml"
+    }
 }
 
 function Test-IsAdministrator {
@@ -218,13 +233,46 @@ if ($needsDownload) {
 $verOut = & $OtelExe --version 2>&1
 Write-Host "[Version] $verOut"
 
-# Step 2: Validate collector config with COPILOT_OTEL_OUTPUT_PATH set
+# Detect TLS mode (either -UseTls / explicit cert/key flags or config referencing COPILOT_OTEL_TLS_CERT_FILE)
+$configRawText = Get-Content -LiteralPath $ResolvedConfigPath -Raw -Encoding UTF8
+$isTlsMode = $UseTls -or (-not [string]::IsNullOrWhiteSpace($CertFile)) -or (-not [string]::IsNullOrWhiteSpace($KeyFile)) -or ($configRawText -match "COPILOT_OTEL_TLS_CERT_FILE")
+
+$ResolvedCertFile = ""
+$ResolvedKeyFile = ""
+if ($isTlsMode) {
+    if ([string]::IsNullOrWhiteSpace($CertFile)) {
+        $CertFile = Join-Path (Join-Path $RepoRoot "certs") "server.crt"
+    }
+    if ([string]::IsNullOrWhiteSpace($KeyFile)) {
+        $KeyFile = Join-Path (Join-Path $RepoRoot "certs") "server.key"
+    }
+    if (-not (Test-Path -LiteralPath $CertFile)) {
+        throw "TLS server certificate not found: $CertFile`nGenerate certificates first with .\scripts\server\generate-certs.ps1"
+    }
+    if (-not (Test-Path -LiteralPath $KeyFile)) {
+        throw "TLS server private key not found: $KeyFile`nGenerate certificates first with .\scripts\server\generate-certs.ps1"
+    }
+    $ResolvedCertFile = (Resolve-Path -LiteralPath $CertFile).Path
+    $ResolvedKeyFile = (Resolve-Path -LiteralPath $KeyFile).Path
+}
+
+# Step 2: Validate collector config with required environment variables set
 Write-Host "[Validate] Validating config: $ResolvedConfigPath"
 Write-Host "[Validate] Target JSONL path: $OutputFile"
+if ($isTlsMode) {
+    Write-Host "[Validate] TLS Cert File    : $ResolvedCertFile"
+    Write-Host "[Validate] TLS Key File     : $ResolvedKeyFile"
+}
 
 $prevOutputEnv = $env:COPILOT_OTEL_OUTPUT_PATH
+$prevCertEnv   = $env:COPILOT_OTEL_TLS_CERT_FILE
+$prevKeyEnv    = $env:COPILOT_OTEL_TLS_KEY_FILE
 try {
     $env:COPILOT_OTEL_OUTPUT_PATH = $OutputFile
+    if ($isTlsMode) {
+        $env:COPILOT_OTEL_TLS_CERT_FILE = $ResolvedCertFile
+        $env:COPILOT_OTEL_TLS_KEY_FILE  = $ResolvedKeyFile
+    }
     & $OtelExe validate "--config=$ResolvedConfigPath"
     if ($LASTEXITCODE -ne 0) {
         throw "otelcol-contrib validate failed with exit code $LASTEXITCODE"
@@ -234,6 +282,16 @@ try {
         Remove-Item Env:COPILOT_OTEL_OUTPUT_PATH -ErrorAction SilentlyContinue
     } else {
         $env:COPILOT_OTEL_OUTPUT_PATH = $prevOutputEnv
+    }
+    if ($null -eq $prevCertEnv) {
+        Remove-Item Env:COPILOT_OTEL_TLS_CERT_FILE -ErrorAction SilentlyContinue
+    } else {
+        $env:COPILOT_OTEL_TLS_CERT_FILE = $prevCertEnv
+    }
+    if ($null -eq $prevKeyEnv) {
+        Remove-Item Env:COPILOT_OTEL_TLS_KEY_FILE -ErrorAction SilentlyContinue
+    } else {
+        $env:COPILOT_OTEL_TLS_KEY_FILE = $prevKeyEnv
     }
 }
 Write-Host "[OK] Configuration validation succeeded." -ForegroundColor Green
@@ -245,19 +303,29 @@ if ($RegisterService) {
         Write-Host "[ERROR] Administrator privileges are required for -RegisterService." -ForegroundColor Red
         Write-Host "Open an elevated PowerShell (Run as Administrator) and execute:" -ForegroundColor Yellow
         Write-Host "  Set-Location '$RepoRoot'" -ForegroundColor Cyan
-        Write-Host "  .\scripts\setup-otelcol.ps1 -RegisterService -DataDir '$ResolvedDataDir'" -ForegroundColor Cyan
+        if ($isTlsMode) {
+            Write-Host "  .\scripts\setup-otelcol.ps1 -UseTls -RegisterService -DataDir '$ResolvedDataDir' -CertFile '$ResolvedCertFile' -KeyFile '$ResolvedKeyFile'" -ForegroundColor Cyan
+        } else {
+            Write-Host "  .\scripts\setup-otelcol.ps1 -RegisterService -DataDir '$ResolvedDataDir'" -ForegroundColor Cyan
+        }
         exit 1
     }
 
     [void](Remove-ExistingService -Name $ServiceName)
 
     $binPath = "`"$OtelExe`" --config=`"$ResolvedConfigPath`""
+    $svcDescription = if ($isTlsMode) {
+        "Receives team-shared GitHub Copilot OTLP/HTTPS traces over TLS (port $Port), masks secrets, strips gen_ai.tool.definitions, and writes rotating JSONL files."
+    } else {
+        "Receives local GitHub Copilot OTLP/HTTP traces on 127.0.0.1:$Port, masks secrets, strips gen_ai.tool.definitions, and writes rotating JSONL files."
+    }
+
     Write-Host "[Service] Creating native Windows Service '$ServiceName'..."
     New-Service `
         -Name $ServiceName `
         -BinaryPathName $binPath `
         -DisplayName "GitHub Copilot OTel Collector" `
-        -Description "Receives local GitHub Copilot OTLP/HTTP traces on 127.0.0.1:4318, masks secrets, strips gen_ai.tool.definitions, and writes rotating JSONL files." `
+        -Description $svcDescription `
         -StartupType Automatic | Out-Null
 
     # Configure automatic restart on failure
@@ -266,10 +334,17 @@ if ($RegisterService) {
         Write-Warning "Failed to configure service recovery actions via sc.exe failure (exit $LASTEXITCODE): $failureOut"
     }
 
-    # Inject service-scoped environment variable for absolute output path
+    # Inject service-scoped environment variables
+    $serviceEnvEntries = @("COPILOT_OTEL_OUTPUT_PATH=$OutputFile")
+    if ($isTlsMode) {
+        $serviceEnvEntries += "COPILOT_OTEL_TLS_CERT_FILE=$ResolvedCertFile"
+        $serviceEnvEntries += "COPILOT_OTEL_TLS_KEY_FILE=$ResolvedKeyFile"
+    }
     $regPath = "HKLM:\SYSTEM\CurrentControlSet\Services\$ServiceName"
-    Set-ItemProperty -Path $regPath -Name "Environment" -Type MultiString -Value @("COPILOT_OTEL_OUTPUT_PATH=$OutputFile")
-    Write-Host "[Service] Injected service environment: COPILOT_OTEL_OUTPUT_PATH=$OutputFile"
+    Set-ItemProperty -Path $regPath -Name "Environment" -Type MultiString -Value $serviceEnvEntries
+    foreach ($entry in $serviceEnvEntries) {
+        Write-Host "[Service] Injected service environment: $entry"
+    }
 
     if (-not $NoStart) {
         Write-Host "[Service] Starting '$ServiceName'..."
@@ -279,12 +354,12 @@ if ($RegisterService) {
         $svc.WaitForStatus([System.ServiceProcess.ServiceControllerStatus]::Running, [TimeSpan]::FromSeconds(15))
         Write-Host "[OK] Service '$ServiceName' is Running." -ForegroundColor Green
 
-        # Verify 127.0.0.1:4318 listener
+        # Verify TCP listener on configured port
         $listening = $false
         for ($i = 0; $i -lt 10; $i++) {
             $client = New-Object System.Net.Sockets.TcpClient
             try {
-                $iar = $client.BeginConnect("127.0.0.1", 4318, $null, $null)
+                $iar = $client.BeginConnect("127.0.0.1", $Port, $null, $null)
                 if ($iar.AsyncWaitHandle.WaitOne(500, $false) -and $client.Connected) {
                     $listening = $true
                     break
@@ -298,22 +373,40 @@ if ($RegisterService) {
         }
 
         if ($listening) {
-            Write-Host "[OK] OTLP/HTTP endpoint is listening on 127.0.0.1:4318." -ForegroundColor Green
+            if ($isTlsMode) {
+                Write-Host "[OK] OTLP/HTTPS endpoint is listening on port $Port (TLS enabled)." -ForegroundColor Green
+            } else {
+                Write-Host "[OK] OTLP/HTTP endpoint is listening on 127.0.0.1:$Port." -ForegroundColor Green
+            }
         } else {
-            Write-Warning "Service is Running, but 127.0.0.1:4318 did not answer within 5s. Check Windows Event Viewer (Application log)."
+            Write-Warning "Service is Running, but port $Port did not answer within 5s. Check Windows Event Viewer (Application log)."
         }
     } else {
         Write-Host "[OK] Service '$ServiceName' registered (not started because -NoStart was specified)." -ForegroundColor Green
     }
 
     Write-Host ""
-    Write-Host "Next step: run .\scripts\test-otlp.ps1 to verify OTLP ingestion and masking." -ForegroundColor Cyan
+    if ($isTlsMode) {
+        $caCandidate = Join-Path (Split-Path -Parent $ResolvedCertFile) "ca.pem"
+        Write-Host "Next step: verify HTTPS ingestion & masking (strict TLS verification):" -ForegroundColor Cyan
+        Write-Host "  .\scripts\test-otlp.ps1 -Endpoint 'https://localhost:$Port/v1/traces' -CaCertPath '$caCandidate' -OutputPath '$OutputFile'" -ForegroundColor Cyan
+    } else {
+        Write-Host "Next step: run .\scripts\test-otlp.ps1 to verify OTLP ingestion and masking." -ForegroundColor Cyan
+    }
 } else {
     Write-Host ""
     Write-Host "Setup & validation complete." -ForegroundColor Green
     Write-Host "To run in foreground:" -ForegroundColor Yellow
     Write-Host "  `$env:COPILOT_OTEL_OUTPUT_PATH = '$OutputFile'" -ForegroundColor Cyan
+    if ($isTlsMode) {
+        Write-Host "  `$env:COPILOT_OTEL_TLS_CERT_FILE = '$ResolvedCertFile'" -ForegroundColor Cyan
+        Write-Host "  `$env:COPILOT_OTEL_TLS_KEY_FILE = '$ResolvedKeyFile'" -ForegroundColor Cyan
+    }
     Write-Host "  & '$OtelExe' --config='$ResolvedConfigPath'" -ForegroundColor Cyan
     Write-Host "To register & start as a Windows Service (Administrator PowerShell):" -ForegroundColor Yellow
-    Write-Host "  .\scripts\setup-otelcol.ps1 -RegisterService" -ForegroundColor Cyan
+    if ($isTlsMode) {
+        Write-Host "  .\scripts\setup-otelcol.ps1 -UseTls -RegisterService -DataDir '$ResolvedDataDir' -CertFile '$ResolvedCertFile' -KeyFile '$ResolvedKeyFile'" -ForegroundColor Cyan
+    } else {
+        Write-Host "  .\scripts\setup-otelcol.ps1 -RegisterService" -ForegroundColor Cyan
+    }
 }

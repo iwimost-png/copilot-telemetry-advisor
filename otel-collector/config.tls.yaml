@@ -1,0 +1,144 @@
+# OpenTelemetry Collector Contrib configuration for team-shared HTTPS (TLS) GitHub Copilot telemetry
+#
+# Security & hygiene guarantees:
+# - Direct TLS termination on otelcol-contrib.exe (no IIS / reverse proxy / Docker required)
+# - Minimum TLS 1.2 with server certificate + private key injected via environment variables
+# - Masks secrets/tokens in span attributes, span events, and error status messages -> [REDACTED]
+# - Drops `gen_ai.tool.definitions` to prevent payload/storage bloat
+# - Rotates JSONL output files by size, backup count, and retention days
+# - Restrict TCP port 4318 to your internal/team subnet via Windows Firewall (see docs/tls-setup.md)
+#
+# Required environment variables:
+#   COPILOT_OTEL_OUTPUT_PATH    Absolute path to traces.jsonl
+#   COPILOT_OTEL_TLS_CERT_FILE  Absolute path to server.crt (PEM certificate with SAN)
+#   COPILOT_OTEL_TLS_KEY_FILE   Absolute path to server.key (PEM private key)
+#   (Set automatically by scripts/setup-otelcol.ps1 -UseTls for validation and Windows Service.)
+
+receivers:
+  otlp:
+    protocols:
+      http:
+        # Team-shared OTLP/HTTPS listener (adjust port here if 4318 is already in use, e.g. 0.0.0.0:14318)
+        endpoint: 0.0.0.0:4318
+        tls:
+          cert_file: "${env:COPILOT_OTEL_TLS_CERT_FILE}"
+          key_file: "${env:COPILOT_OTEL_TLS_KEY_FILE}"
+          min_version: "1.2"
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 512
+    spike_limit_mib: 128
+
+  transform/sanitize:
+    error_mode: ignore
+    trace_statements:
+      # 1. Sanitize span attributes and status messages
+      - context: span
+        statements:
+          # Remove bloated tool definitions schema
+          - delete_key(span.attributes, "gen_ai.tool.definitions")
+
+          # Mask PEM private key blocks
+          - replace_all_patterns(span.attributes, "value", "-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\\s\\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----", "[REDACTED]")
+
+          # Mask GitHub tokens (classic PAT, OAuth, user/server/refresh, fine-grained PAT)
+          - replace_all_patterns(span.attributes, "value", "\\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{16,}", "[REDACTED]")
+          - replace_all_patterns(span.attributes, "value", "\\bgithub_pat_[A-Za-z0-9_]{20,}", "[REDACTED]")
+
+          # Mask OpenAI / Anthropic / sk-* API keys (word-boundary anchored to avoid matching words like "task-...")
+          - replace_all_patterns(span.attributes, "value", "\\bsk-(?:proj-|ant-[A-Za-z0-9_-]+-)?[A-Za-z0-9_-]{16,}", "[REDACTED]")
+
+          # Mask AWS Access Key IDs
+          - replace_all_patterns(span.attributes, "value", "\\b(?:AKIA|ASIA)[0-9A-Z]{16}\\b", "[REDACTED]")
+
+          # Mask Google API keys
+          - replace_all_patterns(span.attributes, "value", "\\bAIza[0-9A-Za-z\\-_]{35}\\b", "[REDACTED]")
+
+          # Mask Slack tokens
+          - replace_all_patterns(span.attributes, "value", "\\bxox[baprs]-[0-9A-Za-z-]{10,}", "[REDACTED]")
+
+          # Mask Bearer & Basic Authorization headers/tokens
+          - replace_all_patterns(span.attributes, "value", "(?i)\\bBearer\\s+[A-Za-z0-9\\-._~+/]+=*", "Bearer [REDACTED]")
+          - replace_all_patterns(span.attributes, "value", "(?i)\\bBasic\\s+[A-Za-z0-9+/=]{12,}", "Basic [REDACTED]")
+
+          # Mask URL userinfo credentials (e.g. postgres://user:pass@host, https://user:token@host)
+          - replace_all_patterns(span.attributes, "value", "(?i)\\b((?:https?|postgres(?:ql)?|mysql|mongodb(?:\\+srv)?|redis|rediss|amqps?|mssql|sqlserver)://)[^:/\\s@\"']+:[^@/\\s\"']+(@)", "$$1[REDACTED]$$2")
+
+          # Mask Azure SAS signatures in query strings (?sig=... / &sig=...)
+          - replace_all_patterns(span.attributes, "value", "(?i)([?&]sig=)[A-Za-z0-9%+/=_-]{16,}", "$$1[REDACTED]")
+
+          # Mask key=value secrets in connection strings / query params / env dumps (quoted and unquoted)
+          # Note: $$1 escapes $1 for OTel Collector's YAML env expansion.
+          - replace_all_patterns(span.attributes, "value", "(?i)\\b(AccountKey|SharedAccessKey|Password|Pwd|ClientSecret|ApiKey|api_key|access_token|secret_key|refresh_token)\\s*=\\s*\"[^\"\\r\\n]+\"", "$$1=\"[REDACTED]\"")
+          - replace_all_patterns(span.attributes, "value", "(?i)\\b(AccountKey|SharedAccessKey|Password|Pwd|ClientSecret|ApiKey|api_key|access_token|secret_key|refresh_token)\\s*=\\s*'[^'\\r\\n]+'", "$$1='[REDACTED]'")
+          - replace_all_patterns(span.attributes, "value", "(?i)\\b(AccountKey|SharedAccessKey|Password|Pwd|ClientSecret|ApiKey|api_key|access_token|secret_key|refresh_token)\\s*=\\s*[^;\\s\"'&,}\\]]+", "$$1=[REDACTED]")
+
+          # Mask JSON "key": "secret" pairs inside stringified payloads
+          - replace_all_patterns(span.attributes, "value", "(?i)(\"(?:api_key|apikey|access_token|secret_key|client_secret|password|private_key)\"\\s*:\\s*\")[^\"]+\"", "$$1[REDACTED]\"")
+
+          # Sanitize span status message with the full secret rule set in case tool/API errors echo credentials
+          - replace_pattern(span.status.message, "-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\\s\\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----", "[REDACTED]")
+          - replace_pattern(span.status.message, "\\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{16,}", "[REDACTED]")
+          - replace_pattern(span.status.message, "\\bgithub_pat_[A-Za-z0-9_]{20,}", "[REDACTED]")
+          - replace_pattern(span.status.message, "\\bsk-(?:proj-|ant-[A-Za-z0-9_-]+-)?[A-Za-z0-9_-]{16,}", "[REDACTED]")
+          - replace_pattern(span.status.message, "\\b(?:AKIA|ASIA)[0-9A-Z]{16}\\b", "[REDACTED]")
+          - replace_pattern(span.status.message, "\\bAIza[0-9A-Za-z\\-_]{35}\\b", "[REDACTED]")
+          - replace_pattern(span.status.message, "\\bxox[baprs]-[0-9A-Za-z-]{10,}", "[REDACTED]")
+          - replace_pattern(span.status.message, "(?i)\\bBearer\\s+[A-Za-z0-9\\-._~+/]+=*", "Bearer [REDACTED]")
+          - replace_pattern(span.status.message, "(?i)\\bBasic\\s+[A-Za-z0-9+/=]{12,}", "Basic [REDACTED]")
+          - replace_pattern(span.status.message, "(?i)\\b((?:https?|postgres(?:ql)?|mysql|mongodb(?:\\+srv)?|redis|rediss|amqps?|mssql|sqlserver)://)[^:/\\s@\"']+:[^@/\\s\"']+(@)", "$$1[REDACTED]$$2")
+          - replace_pattern(span.status.message, "(?i)([?&]sig=)[A-Za-z0-9%+/=_-]{16,}", "$$1[REDACTED]")
+          - replace_pattern(span.status.message, "(?i)\\b(AccountKey|SharedAccessKey|Password|Pwd|ClientSecret|ApiKey|api_key|access_token|secret_key|refresh_token)\\s*=\\s*\"[^\"\\r\\n]+\"", "$$1=\"[REDACTED]\"")
+          - replace_pattern(span.status.message, "(?i)\\b(AccountKey|SharedAccessKey|Password|Pwd|ClientSecret|ApiKey|api_key|access_token|secret_key|refresh_token)\\s*=\\s*'[^'\\r\\n]+'", "$$1='[REDACTED]'")
+          - replace_pattern(span.status.message, "(?i)\\b(AccountKey|SharedAccessKey|Password|Pwd|ClientSecret|ApiKey|api_key|access_token|secret_key|refresh_token)\\s*=\\s*[^;\\s\"'&,}\\]]+", "$$1=[REDACTED]")
+          - replace_pattern(span.status.message, "(?i)(\"(?:api_key|apikey|access_token|secret_key|client_secret|password|private_key)\"\\s*:\\s*\")[^\"]+\"", "$$1[REDACTED]\"")
+
+      # 2. Sanitize span event attributes (GenAI semconv prompt/completion/tool events)
+      - context: spanevent
+        statements:
+          - delete_key(spanevent.attributes, "gen_ai.tool.definitions")
+          - replace_all_patterns(spanevent.attributes, "value", "-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\\s\\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----", "[REDACTED]")
+          - replace_all_patterns(spanevent.attributes, "value", "\\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{16,}", "[REDACTED]")
+          - replace_all_patterns(spanevent.attributes, "value", "\\bgithub_pat_[A-Za-z0-9_]{20,}", "[REDACTED]")
+          - replace_all_patterns(spanevent.attributes, "value", "\\bsk-(?:proj-|ant-[A-Za-z0-9_-]+-)?[A-Za-z0-9_-]{16,}", "[REDACTED]")
+          - replace_all_patterns(spanevent.attributes, "value", "\\b(?:AKIA|ASIA)[0-9A-Z]{16}\\b", "[REDACTED]")
+          - replace_all_patterns(spanevent.attributes, "value", "\\bAIza[0-9A-Za-z\\-_]{35}\\b", "[REDACTED]")
+          - replace_all_patterns(spanevent.attributes, "value", "\\bxox[baprs]-[0-9A-Za-z-]{10,}", "[REDACTED]")
+          - replace_all_patterns(spanevent.attributes, "value", "(?i)\\bBearer\\s+[A-Za-z0-9\\-._~+/]+=*", "Bearer [REDACTED]")
+          - replace_all_patterns(spanevent.attributes, "value", "(?i)\\bBasic\\s+[A-Za-z0-9+/=]{12,}", "Basic [REDACTED]")
+          - replace_all_patterns(spanevent.attributes, "value", "(?i)\\b((?:https?|postgres(?:ql)?|mysql|mongodb(?:\\+srv)?|redis|rediss|amqps?|mssql|sqlserver)://)[^:/\\s@\"']+:[^@/\\s\"']+(@)", "$$1[REDACTED]$$2")
+          - replace_all_patterns(spanevent.attributes, "value", "(?i)([?&]sig=)[A-Za-z0-9%+/=_-]{16,}", "$$1[REDACTED]")
+          - replace_all_patterns(spanevent.attributes, "value", "(?i)\\b(AccountKey|SharedAccessKey|Password|Pwd|ClientSecret|ApiKey|api_key|access_token|secret_key|refresh_token)\\s*=\\s*\"[^\"\\r\\n]+\"", "$$1=\"[REDACTED]\"")
+          - replace_all_patterns(spanevent.attributes, "value", "(?i)\\b(AccountKey|SharedAccessKey|Password|Pwd|ClientSecret|ApiKey|api_key|access_token|secret_key|refresh_token)\\s*=\\s*'[^'\\r\\n]+'", "$$1='[REDACTED]'")
+          - replace_all_patterns(spanevent.attributes, "value", "(?i)\\b(AccountKey|SharedAccessKey|Password|Pwd|ClientSecret|ApiKey|api_key|access_token|secret_key|refresh_token)\\s*=\\s*[^;\\s\"'&,}\\]]+", "$$1=[REDACTED]")
+          - replace_all_patterns(spanevent.attributes, "value", "(?i)(\"(?:api_key|apikey|access_token|secret_key|client_secret|password|private_key)\"\\s*:\\s*\")[^\"]+\"", "$$1[REDACTED]\"")
+
+  batch:
+    timeout: 2s
+    send_batch_size: 256
+    send_batch_max_size: 512
+
+exporters:
+  file:
+    path: "${env:COPILOT_OTEL_OUTPUT_PATH}"
+    format: json
+    rotation:
+      max_megabytes: 50
+      max_backups: 30
+      max_days: 90
+      localtime: true
+    flush_interval: 1s
+
+service:
+  telemetry:
+    logs:
+      level: info
+    metrics:
+      level: none
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, transform/sanitize, batch]
+      exporters: [file]

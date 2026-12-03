@@ -14,6 +14,18 @@ output/
 appsettings.Local.json
 appsettings.*.Local.json
 
+# TLS certificates, private keys, and client distribution bundles (MUST NOT be committed)
+certs/
+dist/
+*.key
+*.pfx
+*.p12
+*.pem
+*.crt
+*.cer
+*.csr
+*.srl
+
 # .NET build artifacts
 bin/
 obj/

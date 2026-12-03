@@ -974,7 +974,7 @@ public sealed class TelemetryRepository
         return hits;
     }
 
-    private static string BuildSafeTrigramQuery(IReadOnlyList<string> validTokens)
+    internal static string BuildSafeTrigramQuery(IReadOnlyList<string> validTokens)
     {
         var sb = new StringBuilder();
         for (int i = 0; i < validTokens.Count; i++)
@@ -985,10 +985,10 @@ public sealed class TelemetryRepository
         return sb.ToString();
     }
 
-    private static string EscapeLike(string value) =>
+    internal static string EscapeLike(string value) =>
         value.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_");
 
-    private static int CountRunes(string value)
+    internal static int CountRunes(string value)
     {
         int count = 0;
         foreach (var _ in value.EnumerateRunes())
@@ -996,7 +996,7 @@ public sealed class TelemetryRepository
         return count;
     }
 
-    private static string ExtractSnippet(string fullNeedle, IReadOnlyList<string> tokens, params string?[] fields)
+    internal static string ExtractSnippet(string fullNeedle, IReadOnlyList<string> tokens, params string?[] fields)
     {
         var candidates = new List<string> { fullNeedle };
         foreach (var token in tokens.OrderByDescending(t => t.Length))

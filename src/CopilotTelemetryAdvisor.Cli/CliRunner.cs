@@ -2,12 +2,14 @@ using System.Globalization;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using CopilotTelemetryAdvisor.Cli.Web;
 using CopilotTelemetryAdvisor.Core;
 using CopilotTelemetryAdvisor.Core.Advice;
 using CopilotTelemetryAdvisor.Core.Analysis;
 using CopilotTelemetryAdvisor.Core.Ingest;
 using CopilotTelemetryAdvisor.Core.Models;
 using CopilotTelemetryAdvisor.Core.Options;
+using CopilotTelemetryAdvisor.Core.Reporting;
 using CopilotTelemetryAdvisor.Core.Storage;
 
 namespace CopilotTelemetryAdvisor.Cli;
@@ -52,6 +54,8 @@ public static class CliRunner
                 "analyze" => await RunAnalyzeAsync(subArgs, options, baseDir, stdout, stderr, cancellationToken),
                 "advise" => await RunAdviseAsync(subArgs, options, baseDir, stdout, stderr, chatClientFactory, cancellationToken),
                 "weekly" => await RunWeeklyAsync(subArgs, options, baseDir, stdout, stderr, chatClientFactory, cancellationToken),
+                "report" => await RunReportAsync(subArgs, options, baseDir, stdout, stderr, cancellationToken),
+                "serve" => await RunServeAsync(subArgs, options, baseDir, stdout, stderr, cancellationToken),
                 "stats" => await RunStatsAsync(subArgs, options, baseDir, stdout, stderr, cancellationToken),
                 "purge" => await RunPurgeAsync(subArgs, options, baseDir, stdout, stderr, cancellationToken),
                 "search" => await RunSearchAsync(subArgs, options, baseDir, stdout, stderr, cancellationToken),
@@ -158,8 +162,8 @@ public static class CliRunner
     {
         var parsed = ParseOptions(
             args,
-            valueFlags: ["--db", "--out-dir", "--days", "--from", "--to", "--top-percent"],
-            switchFlags: []);
+            valueFlags: ["--db", "--out-dir", "--days", "--from", "--to", "--top-percent", "--html-out", "--advice"],
+            switchFlags: ["--no-advice"]);
         if (parsed.HelpRequested)
         {
             PrintUsage(stdout);
@@ -168,6 +172,12 @@ public static class CliRunner
 
         var dbPath = ResolvePath(parsed.GetValue("--db") ?? options.Storage.DbPath, baseDir);
         var outDir = ResolvePath(parsed.GetValue("--out-dir") ?? options.Storage.OutputDir, baseDir);
+        var htmlOutFlag = parsed.GetValue("--html-out");
+        var adviceFlag = parsed.GetValue("--advice");
+        var noAdvice = parsed.HasSwitch("--no-advice");
+
+        if (!string.IsNullOrWhiteSpace(adviceFlag) && noAdvice)
+            throw new ArgumentException("Cannot specify both --advice and --no-advice.");
 
         if (parsed.GetValue("--top-percent") is string topPctStr)
         {
@@ -177,9 +187,20 @@ public static class CliRunner
         }
 
         var (fromUtc, toUtc) = ResolvePeriod(parsed.GetValue("--days"), parsed.GetValue("--from"), parsed.GetValue("--to"));
+        var explicitAdvicePath = ResolveAdviceMarkdownPath(adviceFlag, noAdvice, outDir, baseDir, autoDiscover: !string.IsNullOrWhiteSpace(htmlOutFlag));
+
         await ExecuteAnalyzeAsync(dbPath, outDir, fromUtc, toUtc, options, stdout, cancellationToken);
 
-        _ = stderr;
+        if (!string.IsNullOrWhiteSpace(htmlOutFlag))
+        {
+            var htmlOutPath = ResolvePath(htmlOutFlag, baseDir);
+            await ExecuteGenerateTeamHtmlReportAsync(dbPath, htmlOutPath, fromUtc, toUtc, explicitAdvicePath, options, stdout, cancellationToken);
+        }
+        else if (!string.IsNullOrWhiteSpace(adviceFlag) || noAdvice)
+        {
+            await stderr.WriteLineAsync("[WARN] --advice / --no-advice has no effect on 'analyze' unless --html-out is also specified.");
+        }
+
         return 0;
     }
 
@@ -289,7 +310,7 @@ public static class CliRunner
         }
     }
 
-    private static async Task ExecuteAdviseAsync(
+    private static async Task<string?> ExecuteAdviseAsync(
         string inputPath,
         string repoDir,
         string outDir,
@@ -354,7 +375,7 @@ public static class CliRunner
             await stdout.WriteLineAsync(string.Create(inv, $"Prompt Size         : {prompt.TotalChars:N0} chars (est. ~{prompt.EstimatedTokens:N0} tokens)"));
             await stdout.WriteLineAsync($"Truncated           : {prompt.WasTruncated}");
             await stdout.WriteLineAsync($"Preview Written To  : {previewPath}");
-            return;
+            return null;
         }
 
         var factory = chatClientFactory ?? AdvisorChatClientFactory.Create;
@@ -390,6 +411,7 @@ public static class CliRunner
             await stdout.WriteLineAsync($"LLM Usage Tokens    : input={inStr}, output={outStr}");
         }
         await stdout.WriteLineAsync($"Advice Report       : {outPath}");
+        return outPath;
     }
 
     private static async Task<int> RunWeeklyAsync(
@@ -405,9 +427,10 @@ public static class CliRunner
             args,
             valueFlags: [
                 "--raw-dir", "--db", "--out-dir", "--days", "--from", "--to", "--top-percent",
-                "--repo", "--out", "--provider", "--model", "--max-prompt-chars", "--retention-days"
+                "--repo", "--out", "--provider", "--model", "--max-prompt-chars", "--retention-days",
+                "--html-out", "--advice"
             ],
-            switchFlags: ["--purge-expired", "--vacuum", "--dry-run-prompt", "--skip-advise"]);
+            switchFlags: ["--purge-expired", "--vacuum", "--dry-run-prompt", "--skip-advise", "--no-advice"]);
         if (parsed.HelpRequested)
         {
             PrintUsage(stdout);
@@ -424,12 +447,25 @@ public static class CliRunner
         var explicitOut = parsed.GetValue("--out") is string outFlag
             ? ResolvePath(outFlag, baseDir)
             : null;
+        var htmlOutFlag = parsed.GetValue("--html-out");
+        var adviceFlag = parsed.GetValue("--advice");
+        var noAdvice = parsed.HasSwitch("--no-advice");
         var purgeExpired = parsed.HasSwitch("--purge-expired");
         var vacuum = parsed.HasSwitch("--vacuum");
         var retentionFlag = parsed.GetValue("--retention-days");
         var retentionDays = ParsePositiveInt(retentionFlag, options.Storage.RetentionDays, "--retention-days");
         var dryRunPrompt = parsed.HasSwitch("--dry-run-prompt");
         var skipAdvise = parsed.HasSwitch("--skip-advise");
+
+        if (!string.IsNullOrWhiteSpace(adviceFlag) && noAdvice)
+            throw new ArgumentException("Cannot specify both --advice and --no-advice.");
+
+        if (!string.IsNullOrWhiteSpace(adviceFlag))
+        {
+            var resolvedExplicitAdvice = ResolvePath(adviceFlag, baseDir);
+            if (!File.Exists(resolvedExplicitAdvice))
+                throw new FileNotFoundException($"Advice Markdown file not found: {resolvedExplicitAdvice}", resolvedExplicitAdvice);
+        }
 
         if (parsed.GetValue("--top-percent") is string topPctStr)
         {
@@ -454,6 +490,11 @@ public static class CliRunner
             await stderr.WriteLineAsync("[WARN] --dry-run-prompt is ignored when --skip-advise is specified.");
         }
 
+        if (string.IsNullOrWhiteSpace(htmlOutFlag) && (!string.IsNullOrWhiteSpace(adviceFlag) || noAdvice))
+        {
+            await stderr.WriteLineAsync("[WARN] --advice / --no-advice has no effect on 'weekly' unless --html-out is also specified.");
+        }
+
         await stdout.WriteLineAsync("[1/3] Running ingest...");
         await ExecuteIngestAsync(rawDir, dbPath, purgeExpired, vacuum, retentionDays, options, stdout, stderr, cancellationToken);
         await stdout.WriteLineAsync();
@@ -462,24 +503,198 @@ public static class CliRunner
         var (_, jsonPath, _) = await ExecuteAnalyzeAsync(dbPath, outDir, fromUtc, toUtc, options, stdout, cancellationToken);
         await stdout.WriteLineAsync();
 
+        string? generatedAdvicePath = null;
         if (skipAdvise)
         {
             await stdout.WriteLineAsync("[3/3] Advise step skipped (--skip-advise).");
+        }
+        else
+        {
+            await stdout.WriteLineAsync(dryRunPrompt ? "[3/3] Building advice prompt preview (--dry-run-prompt)..." : "[3/3] Generating AI improvement advice...");
+            generatedAdvicePath = await ExecuteAdviseAsync(
+                jsonPath,
+                repoDir,
+                outDir,
+                explicitOut,
+                dryRunPrompt,
+                options,
+                stdout,
+                stderr,
+                chatClientFactory,
+                cancellationToken);
+        }
+
+        if (!string.IsNullOrWhiteSpace(htmlOutFlag))
+        {
+            await stdout.WriteLineAsync();
+            var htmlOutPath = ResolvePath(htmlOutFlag, baseDir);
+            string? adviceForHtml = noAdvice
+                ? null
+                : !string.IsNullOrWhiteSpace(adviceFlag)
+                    ? ResolvePath(adviceFlag, baseDir)
+                    : generatedAdvicePath ?? ResolveAdviceMarkdownPath(null, false, outDir, baseDir, autoDiscover: true);
+            await ExecuteGenerateTeamHtmlReportAsync(dbPath, htmlOutPath, fromUtc, toUtc, adviceForHtml, options, stdout, cancellationToken);
+        }
+
+        return 0;
+    }
+
+    private static async Task<int> RunReportAsync(
+        string[] args,
+        AdvisorOptions options,
+        string baseDir,
+        TextWriter stdout,
+        TextWriter stderr,
+        CancellationToken cancellationToken)
+    {
+        var parsed = ParseOptions(
+            args,
+            valueFlags: ["--db", "--out-dir", "--out", "--days", "--from", "--to", "--advice"],
+            switchFlags: ["--no-advice"]);
+        if (parsed.HelpRequested)
+        {
+            PrintUsage(stdout);
             return 0;
         }
 
-        await stdout.WriteLineAsync(dryRunPrompt ? "[3/3] Building advice prompt preview (--dry-run-prompt)..." : "[3/3] Generating AI improvement advice...");
-        await ExecuteAdviseAsync(
-            jsonPath,
-            repoDir,
-            outDir,
-            explicitOut,
-            dryRunPrompt,
-            options,
-            stdout,
-            stderr,
-            chatClientFactory,
+        var dbPath = ResolvePath(parsed.GetValue("--db") ?? options.Storage.DbPath, baseDir);
+        var outDir = ResolvePath(parsed.GetValue("--out-dir") ?? options.Storage.OutputDir, baseDir);
+        var adviceFlag = parsed.GetValue("--advice");
+        var noAdvice = parsed.HasSwitch("--no-advice");
+
+        if (!string.IsNullOrWhiteSpace(adviceFlag) && noAdvice)
+            throw new ArgumentException("Cannot specify both --advice and --no-advice.");
+
+        var (fromUtc, toUtc) = ResolvePeriod(parsed.GetValue("--days"), parsed.GetValue("--from"), parsed.GetValue("--to"));
+        var advicePath = ResolveAdviceMarkdownPath(adviceFlag, noAdvice, outDir, baseDir, autoDiscover: true);
+
+        var inv = CultureInfo.InvariantCulture;
+        var stamp = string.Create(inv, $"{fromUtc:yyyyMMdd}_to_{toUtc:yyyyMMdd}");
+        var htmlOutPath = parsed.GetValue("--out") is string explicitOut
+            ? ResolvePath(explicitOut, baseDir)
+            : Path.Combine(outDir, $"team-report-{stamp}.html");
+
+        await ExecuteGenerateTeamHtmlReportAsync(dbPath, htmlOutPath, fromUtc, toUtc, advicePath, options, stdout, cancellationToken);
+
+        _ = stderr;
+        return 0;
+    }
+
+    private static async Task ExecuteGenerateTeamHtmlReportAsync(
+        string dbPath,
+        string htmlOutPath,
+        DateTimeOffset fromUtc,
+        DateTimeOffset toUtc,
+        string? adviceMarkdownPath,
+        AdvisorOptions options,
+        TextWriter stdout,
+        CancellationToken cancellationToken)
+    {
+        string? adviceMarkdown = null;
+        string? adviceSourceName = null;
+        if (!string.IsNullOrWhiteSpace(adviceMarkdownPath))
+        {
+            adviceMarkdown = await File.ReadAllTextAsync(adviceMarkdownPath, Encoding.UTF8, cancellationToken);
+            adviceSourceName = Path.GetFileName(adviceMarkdownPath);
+        }
+
+        var readRepo = new TelemetryReadRepository(dbPath);
+        var model = await readRepo.GetTeamReportModelAsync(
+            fromUtc,
+            toUtc,
+            options.Analysis,
+            adviceMarkdown,
+            adviceSourceName,
             cancellationToken);
+
+        var html = TeamHtmlReportRenderer.Render(model);
+        var outDir = Path.GetDirectoryName(htmlOutPath);
+        if (!string.IsNullOrEmpty(outDir))
+            Directory.CreateDirectory(outDir);
+
+        await File.WriteAllTextAsync(htmlOutPath, html, new UTF8Encoding(false), cancellationToken);
+
+        var inv = CultureInfo.InvariantCulture;
+        await stdout.WriteLineAsync("=== Team HTML Report Generated ===");
+        await stdout.WriteLineAsync($"Period (UTC)             : {model.FromUtc} -> {model.ToUtc}");
+        await stdout.WriteLineAsync($"Sessions / Chat Turns    : {model.Overall.TotalSessions:N0} / {model.Overall.TotalChatTurns:N0}");
+        await stdout.WriteLineAsync(string.Create(inv, $"Weighted Cache Hit Rate  : {model.Overall.WeightedCacheHitRatePct:F2}%"));
+        await stdout.WriteLineAsync($"Embedded Advice          : {adviceSourceName ?? "(none)"}");
+        await stdout.WriteLineAsync($"HTML Report              : {htmlOutPath} ({FormatBytes(new FileInfo(htmlOutPath).Length)})");
+    }
+
+    private static string? ResolveAdviceMarkdownPath(
+        string? explicitAdviceFlag,
+        bool noAdvice,
+        string fullOutDir,
+        string baseDir,
+        bool autoDiscover)
+    {
+        if (noAdvice)
+            return null;
+
+        if (!string.IsNullOrWhiteSpace(explicitAdviceFlag))
+        {
+            var full = ResolvePath(explicitAdviceFlag, baseDir);
+            if (!File.Exists(full))
+                throw new FileNotFoundException($"Advice Markdown file not found: {full}", full);
+            return full;
+        }
+
+        if (!autoDiscover || !Directory.Exists(fullOutDir))
+            return null;
+
+        return Directory.EnumerateFiles(fullOutDir, "advice-*.md", SearchOption.TopDirectoryOnly)
+            .Select(p => new FileInfo(p))
+            .OrderByDescending(fi => fi.LastWriteTimeUtc)
+            .ThenByDescending(fi => fi.Name, StringComparer.OrdinalIgnoreCase)
+            .FirstOrDefault()?.FullName;
+    }
+
+    private static async Task<int> RunServeAsync(
+        string[] args,
+        AdvisorOptions options,
+        string baseDir,
+        TextWriter stdout,
+        TextWriter stderr,
+        CancellationToken cancellationToken)
+    {
+        var parsed = ParseOptions(
+            args,
+            valueFlags: ["--db", "--port", "--host", "--reports-dir"],
+            switchFlags: ["--open"]);
+        if (parsed.HelpRequested)
+        {
+            PrintUsage(stdout);
+            return 0;
+        }
+
+        var dbPath = ResolvePath(parsed.GetValue("--db") ?? options.Storage.DbPath, baseDir);
+        var reportsDir = ResolvePath(parsed.GetValue("--reports-dir") ?? options.Storage.OutputDir, baseDir);
+        var host = parsed.GetValue("--host")?.Trim();
+        if (string.IsNullOrEmpty(host))
+            host = "127.0.0.1";
+
+        int port = 5000;
+        if (parsed.GetValue("--port") is string portStr)
+        {
+            if (!int.TryParse(portStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out port) || port < 1 || port > 65535)
+                throw new ArgumentException("--port must be an integer between 1 and 65535.");
+        }
+
+        var openBrowser = parsed.HasSwitch("--open");
+
+        var webOptions = new WebServerOptions
+        {
+            DbPath = dbPath,
+            ReportsDir = reportsDir,
+            Host = host,
+            Port = port,
+            OpenBrowser = openBrowser,
+            AnalysisOptions = options.Analysis
+        };
+
+        await TelemetryWebHost.RunAsync(webOptions, stdout, stderr, cancellationToken);
         return 0;
     }
 
@@ -864,6 +1079,9 @@ public static class CliRunner
                           --top-percent <P>       Top percentage of sessions to extract (default: 10.0)
                           --db <path>             SQLite DB path
                           --out-dir <dir>         Output directory for JSON/Markdown reports (default: ./output)
+                          --html-out <path>       Also generate a privacy-safe offline single-file HTML team report
+                          --advice <path>         Advice Markdown to embed when --html-out is set (default: latest)
+                          --no-advice             Omit AI advice section when --html-out is set
 
               advise    Generate AI improvement report (instructions/SKILL diffs, new skill candidates, model guide)
                         Options:
@@ -876,10 +1094,30 @@ public static class CliRunner
                           --max-prompt-chars <N>  Prompt character budget cap (default: 32000)
                           --dry-run-prompt        Save/inspect the optimized prompt without calling any LLM API
 
-              weekly    Run end-to-end pipeline in one command: ingest -> analyze -> advise
+              weekly    Run end-to-end pipeline in one command: ingest -> analyze -> advise (-> optional HTML report)
                         Options:
                           Accepts ingest, analyze, and advise options plus:
                           --skip-advise           Stop after analyze without running LLM advice generation
+                          --html-out <path>       Also write a privacy-safe single-file HTML report after pipeline
+
+              report    Generate a privacy-safe offline single-file HTML report for team sharing (read-only SQLite)
+                        Options:
+                          --db <path>             SQLite DB path (Mode=ReadOnly; default: ./data/telemetry.db)
+                          --days <N>              Lookback window in days (default: 7; also works with --from or --to)
+                          --from <yyyy-MM-dd|ISO> Start UTC timestamp (inclusive)
+                          --to <yyyy-MM-dd|ISO>   End UTC timestamp (exclusive; date-only includes that full day)
+                          --advice <path>         AI improvement advice Markdown to embed (default: latest in --out-dir)
+                          --no-advice             Do not embed any AI advice Markdown
+                          --out <path>            Explicit output HTML file path
+                          --out-dir <dir>         Output directory when --out is omitted (default: ./output)
+
+              serve     Start local read-only ASP.NET Core Web UI (Overview, Anomalies, Trace & Chat Viewer, Search & Advice)
+                        Options:
+                          --db <path>             SQLite DB path (Mode=ReadOnly; default: ./data/telemetry.db)
+                          --port <N>              TCP port to listen on (default: 5000)
+                          --host <addr>           Bind address (default: 127.0.0.1; localhost-only unless overridden)
+                          --reports-dir <dir>     Directory containing Markdown advice/summary reports (default: ./output)
+                          --open                  Open default browser automatically after startup
 
               stats     Show SQLite database health, storage size, token totals, clients, and top models
                         Options:

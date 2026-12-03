@@ -14,6 +14,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="Assets/vendor/chart.umd.min.js" LogicalName="CopilotTelemetryAdvisor.Core.Assets.vendor.chart.umd.min.js" />
+  </ItemGroup>
+
+  <ItemGroup>
     <InternalsVisibleTo Include="CopilotTelemetryAdvisor.Tests" />
   </ItemGroup>
 

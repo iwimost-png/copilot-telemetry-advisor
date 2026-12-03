@@ -14,17 +14,19 @@ GitHub Copilot（VS Code Chat / Copilot CLI）の OpenTelemetry（OTel）テレ�
 | 2. 浄化・受信層 | OpenTelemetry Collector Contrib Windows 単一バイナリ（`otelcol-contrib.exe`） | Apache 2.0 |
 | 3. 蓄積・検索層 | SQLite（WAL モード + FTS5）＋ `Microsoft.Data.Sqlite` | Public Domain / Apache 2.0 / MIT |
 | 4. 抽出・改善提案層 | C# / .NET 10 LTS コンソールアプリ（`Microsoft.Extensions.AI` 等） | MIT |
+| 5. 可視化層（ハイブリッド UI） | 単一オフライン HTML レポート ＋ 軽量 ASP.NET Core Minimal API Web UI ＋ ローカル同梱 `Chart.js`（CDN 不要、[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)） | MIT |
 
 ---
 
 ## セキュリティ・集計上の厳守事項
 
-- **外部非公開**: OTel Collector の受信口は `127.0.0.1:4318` のみにバインド。
+- **外部非公開**: OTel Collector の受信口は `127.0.0.1:4318`、ローカル Web UI（`serve`）は既定で `127.0.0.1:5000` のみにバインド。
 - **事前マスキング＋多層防御（Defense-in-Depth）**: JSONL 出力前に OTel Collector の `transform` プロセッサで `ghp_*` / `github_pat_*` / `sk-*` / `Bearer *` / `Basic *` / AWS・Google・Slack キー / Azure SAS `sig=` / 秘密鍵 / URL 認証情報 / 接続文字列パスワード（クォート付き含む）等を `[REDACTED]` に置換（Span Attributes / Span Events / Status Message のすべてを対象）。さらに C# 側の `SecretRedactor` により、SQLite 取り込み時および LLM 送信直前（リポジトリ指示書・Skill 含む）にも二重にマスキングを実施します。
 - **肥大化防止**: `gen_ai.tool.definitions` 属性を削除した上で、サイズ・世代・日数ローテーション付き JSONL へ保存。
 - **機密・収集データの非追跡**: `.env`、`data/`、`tools/`、`output/` は `.gitignore` で除外。
 - **メトリクス二重計上防止（Phase 2）**: トークン集計は `gen_ai.operation.name == "chat"` のスパンのみを対象とし、親スパン `invoke_agent` との二重計上を防止。
 - **トークン加重キャッシュヒット率（Phase 2）**: `SUM(cache_read_input_tokens) / SUM(input_tokens) * 100` で算出。
+- **可視化層の安全性（Phase 4）**: チーム共有用単一 HTML レポートにはチャット本文・ツール入出力・セッション ID 等の個人識別子を一切出力せず、ローカル Web UI は `Mode=ReadOnly`（WAL 併用・書き込み非競合）＋ 厳格な CSP / XSS 無害化（`textContent` ベース DOM 構築＆ホワイトリスト Markdown レンダリング）を徹底。
 
 ---
 
@@ -276,6 +278,51 @@ dotnet run --project src/CopilotTelemetryAdvisor.Cli -- weekly `
 
 ---
 
+## Phase 4: ハイブリッド可視化 UI（単一 HTML レポート ＋ 軽量 Web UI）
+
+Langfuse 代替となる可視化機能を用途別の 2 層（完全オフライン・CDN 不使用・MIT ライセンス同梱 `Chart.js`）で提供します。
+
+### 1. チーム共有用・単一オフライン HTML レポート生成（`report` / `--html-out`）
+
+チャット本文・ツール引数/結果・個別セッション ID を一切含まない統計情報と AI 改善提案のみを、オフラインのブラウザ（Edge / Chrome）でそのまま開ける単一 `.html` ファイルとして生成します（ファイルサイズ約 220〜260 KB）。
+
+```powershell
+# SQLite を読み取り専用で集計し、output/ 配下の最新 advice-*.md も組み込んで単一 HTML を生成
+dotnet run --project src/CopilotTelemetryAdvisor.Cli -- report --days 7
+
+# 期間・AI 改善提案ファイル・出力先を明示指定（--no-advice で提案セクション省略も可能）
+dotnet run --project src/CopilotTelemetryAdvisor.Cli -- report `
+  --db .\data\telemetry.db `
+  --from 2026-12-01 --to 2026-12-03 `
+  --advice .\output\advice-20261203.md `
+  --out .\output\team-report.html
+
+# analyze / weekly 実行と同時に単一 HTML を書き出すことも可能
+dotnet run --project src/CopilotTelemetryAdvisor.Cli -- analyze --days 7 --html-out .\output\team-report.html
+dotnet run --project src/CopilotTelemetryAdvisor.Cli -- weekly --days 7 --repo "C:\path\to\target-repo" --html-out .\output\team-report.html
+```
+
+### 2. 推進担当向け・ローカル Read-Only Web UI（`serve` サブコマンド）
+
+SQLite に **`Mode=ReadOnly`**（WAL モード併用・`ingest`/`purge` 非競合）で接続し、既定でローカルホスト限定（`http://127.0.0.1:5000`）の軽量 ASP.NET Core Minimal API Web UI を起動します。
+
+```powershell
+# 127.0.0.1:5000 で起動（--open を付けると既定ブラウザを自動起動）
+dotnet run --project src/CopilotTelemetryAdvisor.Cli -- serve `
+  --db .\data\telemetry.db `
+  --port 5000 `
+  --reports-dir .\output `
+  --open
+```
+
+Web UI には以下の 4 画面を備えています：
+1. **Overview（KPI ダッシュボード）**: 期間（直近 7 日 / 30 日 / 全期間 / 任意期間）・モデル・クライアント・リポジトリ絞り込み、日別モデル別トークン消費＆加重キャッシュ率推移、Skill / MCP・ツール別利用回数＆エラー率ランキング
+2. **Anomalies（非効率セッション一覧）**: 4 パターン（迷走ターン・ツール失敗連鎖・キャッシュ崩れ・モデル過剰選択）の種別フィルタ・ソート・クリックによる詳細画面遷移
+3. **Trace & Chat Viewer**: `invoke_agent` → `chat` → `execute_tool` の親子階層・ウォーターフォールタイムライン、ロール別（`system` / `user` / `assistant` / `tool`）色分け会話履歴（長い `system` メッセージ・ツール引数/結果はデフォルト折りたたみ展開）
+4. **Search & Advice**: `spans_fts` 全文検索（3 文字以上 `MATCH` / 2 文字以下 `LIKE` 自動フォールバック、Trace Viewer へのワンクリック遷移）＋ 生成済み AI 改善提案 Markdown の安全プレビュー
+
+---
+
 ## 収集データ・出力レポートのサンプル例
 
 実際に収集される JSONL と、Phase 2 / Phase 3 で生成されるレポートの具体例は [docs/examples/README.md](docs/examples/README.md) にまとめています。
@@ -292,3 +339,4 @@ dotnet run --project src/CopilotTelemetryAdvisor.Cli -- weekly `
 - **Phase 1（完了）**: OTel Collector 単一バイナリ導入・Windows サービス化・機密マスキング＆属性除去の疎通検証
 - **Phase 2（完了）**: `.NET 10 LTS` CLI（`ingest` / `analyze` / `stats` / `purge` / `search`）と SQLite（WAL + FTS5）による蓄積・非効率セッション抽出
 - **Phase 3（完了）**: `advise` / `weekly` サブコマンドによる AI 改善提案レポート生成（`Microsoft.Extensions.AI` `IChatClient` 経由で OpenAI 互換 API / Azure OpenAI / ローカル CLI に対応）
+- **Phase 4（完了）**: ハイブリッド可視化 UI（チーム共有用・単一オフライン HTML レポート `report` / `--html-out` ＋ 推進担当向けローカル Read-Only ASP.NET Core Web UI `serve`）

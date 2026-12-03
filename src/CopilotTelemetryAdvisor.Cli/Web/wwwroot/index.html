@@ -1,0 +1,365 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Copilot Telemetry Advisor — Local Explorer (Read-Only)</title>
+  <link rel="stylesheet" href="/assets/app.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-title">Copilot Telemetry</div>
+        <div class="brand-sub">Local Explorer</div>
+        <span class="readonly-pill">SQLite ReadOnly · 127.0.0.1</span>
+      </div>
+
+      <nav class="nav" aria-label="画面ナビゲーション">
+        <button class="nav-btn active" data-view="overview" type="button">
+          <span class="nav-dot"></span>Overview（KPI）
+        </button>
+        <button class="nav-btn" data-view="anomalies" type="button">
+          <span class="nav-dot"></span>Anomalies（非効率一覧）
+        </button>
+        <button class="nav-btn" data-view="trace" type="button">
+          <span class="nav-dot"></span>Trace &amp; Chat Viewer
+        </button>
+        <button class="nav-btn" data-view="search" type="button">
+          <span class="nav-dot"></span>Search &amp; Advice
+        </button>
+      </nav>
+
+      <div class="sidebar-footer" id="sidebarStats">
+        <div class="meta-heading">データベース状態</div>
+        <div class="meta-line" id="metaSessions">セッション: -</div>
+        <div class="meta-line" id="metaSpans">スパン: -</div>
+        <div class="meta-line" id="metaCache">全体キャッシュ率: -</div>
+        <div class="meta-line meta-range" id="metaRange">期間: -</div>
+      </div>
+    </aside>
+
+    <main class="main-content">
+      <div id="globalBanner" class="banner hidden" role="alert"></div>
+
+      <!-- ==================== 1. OVERVIEW ==================== -->
+      <section id="view-overview" class="view active">
+        <div class="view-header">
+          <div>
+            <h1>Overview — KPI ダッシュボード</h1>
+            <p class="view-sub">集計は <code>chat</code> スパンのみ対象（<code>invoke_agent</code> 二重計上除外） / キャッシュ率はトークン加重平均</p>
+          </div>
+          <div class="header-actions">
+            <button id="btnRefreshOverview" class="btn btn-primary" type="button">更新</button>
+          </div>
+        </div>
+
+        <div class="filter-bar">
+          <div class="filter-group">
+            <label for="ovPreset">期間</label>
+            <select id="ovPreset">
+              <option value="all" selected>全期間</option>
+              <option value="7">直近 7 日</option>
+              <option value="30">直近 30 日</option>
+              <option value="custom">任意期間</option>
+            </select>
+          </div>
+          <div class="filter-group custom-range hidden" id="ovCustomFromWrap">
+            <label for="ovFrom">開始日 (UTC)</label>
+            <input id="ovFrom" type="date" />
+          </div>
+          <div class="filter-group custom-range hidden" id="ovCustomToWrap">
+            <label for="ovTo">終了日 (UTC)</label>
+            <input id="ovTo" type="date" />
+          </div>
+          <div class="filter-group">
+            <label for="ovModel">モデル</label>
+            <select id="ovModel">
+              <option value="">すべて</option>
+            </select>
+          </div>
+          <div class="filter-group">
+            <label for="ovClient">クライアント</label>
+            <select id="ovClient">
+              <option value="">すべて</option>
+            </select>
+          </div>
+          <div class="filter-group">
+            <label for="ovRepo">リポジトリ</label>
+            <select id="ovRepo">
+              <option value="">すべて</option>
+            </select>
+          </div>
+        </div>
+
+        <div id="ovKpiGrid" class="kpi-grid"></div>
+
+        <div class="grid-2 mt-16">
+          <div class="card">
+            <h3>日別トークン消費推移（モデル別）＆ 加重キャッシュ率</h3>
+            <div class="chart-box"><canvas id="ovDailyChart"></canvas></div>
+          </div>
+          <div class="card">
+            <h3>モデル別 入力トークン構成比</h3>
+            <div class="chart-box"><canvas id="ovModelShareChart"></canvas></div>
+          </div>
+        </div>
+
+        <div class="grid-2 mt-16">
+          <div class="card">
+            <h3>モデル別 加重キャッシュヒット率 (%)</h3>
+            <div class="chart-box"><canvas id="ovCacheChart"></canvas></div>
+          </div>
+          <div class="card">
+            <h3>Skill / MCP・ツール別 利用回数 ＆ エラー</h3>
+            <div id="ovToolCatSummary" class="cat-pills"></div>
+            <div class="chart-box"><canvas id="ovToolChart"></canvas></div>
+          </div>
+        </div>
+
+        <div class="card mt-16">
+          <h3>非効率セッション 4 パターン（クリックで Anomalies へ絞り込み）</h3>
+          <div id="ovAnomalyCards" class="pattern-grid"></div>
+        </div>
+
+        <div class="grid-2 mt-16">
+          <div class="card">
+            <h3>モデル別集計テーブル</h3>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>モデル</th>
+                    <th>区分</th>
+                    <th class="num">呼出</th>
+                    <th class="num">入力</th>
+                    <th class="num">出力</th>
+                    <th class="num">キャッシュ率</th>
+                    <th class="num">P95(ms)</th>
+                  </tr>
+                </thead>
+                <tbody id="ovModelTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+          <div class="card">
+            <h3>Skill / MCP・ツール詳細</h3>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>ツール名</th>
+                    <th>区分</th>
+                    <th class="num">回数</th>
+                    <th class="num">エラー</th>
+                    <th class="num">エラー率</th>
+                    <th class="num">平均(ms)</th>
+                  </tr>
+                </thead>
+                <tbody id="ovToolTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== 2. ANOMALIES ==================== -->
+      <section id="view-anomalies" class="view">
+        <div class="view-header">
+          <div>
+            <h1>Anomalies — 非効率セッション一覧</h1>
+            <p class="view-sub">4 ルールでスコア化されたセッションを種別フィルタ・ソートし、クリックで Trace &amp; Chat Viewer へ遷移</p>
+          </div>
+          <div class="header-actions">
+            <button id="btnRefreshAnomalies" class="btn btn-primary" type="button">再読込</button>
+          </div>
+        </div>
+
+        <div id="anRuleChips" class="chip-row"></div>
+
+        <div class="filter-bar">
+          <div class="filter-group">
+            <label for="anSort">並び替え</label>
+            <select id="anSort">
+              <option value="score">非効率スコア</option>
+              <option value="tokens">入力トークン</option>
+              <option value="turns">chat ターン数</option>
+              <option value="errors">ツールエラー数</option>
+              <option value="cache">加重キャッシュ率</option>
+              <option value="time">開始日時</option>
+            </select>
+          </div>
+          <div class="filter-group">
+            <label for="anDir">順序</label>
+            <select id="anDir">
+              <option value="desc">降順</option>
+              <option value="asc">昇順</option>
+            </select>
+          </div>
+          <div class="filter-meta" id="anSummaryText"></div>
+        </div>
+
+        <div class="card">
+          <div class="table-wrap">
+            <table class="clickable-table">
+              <thead>
+                <tr>
+                  <th class="num">スコア</th>
+                  <th>セッション ID</th>
+                  <th>該当パターン</th>
+                  <th>モデル</th>
+                  <th class="num">ターン</th>
+                  <th class="num">ツール(Err)</th>
+                  <th class="num">入力トークン</th>
+                  <th class="num">キャッシュ率</th>
+                  <th>開始 (UTC)</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody id="anTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== 3. TRACE & CHAT VIEWER ==================== -->
+      <section id="view-trace" class="view">
+        <div class="view-header">
+          <div>
+            <h1>Trace &amp; Chat Viewer</h1>
+            <p class="view-sub"><code>invoke_agent</code> → <code>chat</code> → <code>execute_tool</code> の階層タイムライン、ロール別会話履歴、ツール入出力を一覧調査</p>
+          </div>
+        </div>
+
+        <div class="filter-bar">
+          <div class="filter-group grow">
+            <label for="trSelect">トレース一覧から選択</label>
+            <select id="trSelect"></select>
+          </div>
+          <div class="filter-group">
+            <label for="trInputId">trace_id 直接指定</label>
+            <div class="inline-form">
+              <input id="trInputId" type="text" placeholder="trace_id を入力" />
+              <button id="btnLoadTrace" class="btn btn-primary" type="button">開く</button>
+            </div>
+          </div>
+          <div class="filter-group">
+            <label>&nbsp;</label>
+            <button id="btnClearSessionFilter" class="btn hidden" type="button">セッション絞込解除</button>
+          </div>
+        </div>
+
+        <div id="trHeaderStrip" class="trace-header-strip hidden"></div>
+
+        <div id="trEmptyState" class="card empty-state">
+          左の一覧または Anomalies / Search 画面からトレースを選択してください。
+        </div>
+
+        <div id="trWorkspace" class="trace-workspace hidden">
+          <div class="card trace-tree-pane">
+            <div class="pane-title-row">
+              <h3>スパン階層 ＆ タイムライン</h3>
+              <span id="trSpanCountBadge" class="badge badge-std">0 spans</span>
+            </div>
+            <div id="trSpanList" class="span-tree-list"></div>
+          </div>
+
+          <div class="trace-detail-pane">
+            <div class="card">
+              <div class="pane-title-row">
+                <h3>選択スパン詳細 ＆ ツール入出力</h3>
+                <span id="trSelectedSpanBadge" class="muted">スパンをクリックして詳細表示</span>
+              </div>
+              <div id="trSpanInspector" class="inspector-body"></div>
+            </div>
+
+            <div class="card mt-16">
+              <div class="pane-title-row">
+                <h3>会話履歴（ロール別表示）</h3>
+                <span id="trConvCountBadge" class="badge badge-std">0 turns</span>
+              </div>
+              <div id="trConversations" class="conv-list"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== 4. SEARCH & ADVICE ==================== -->
+      <section id="view-search" class="view">
+        <div class="view-header">
+          <div>
+            <h1>Search &amp; Advice</h1>
+            <p class="view-sub">SQLite FTS5 trigram 横断検索（3文字以上 MATCH / 2文字以下 LIKE 自動フォールバック）＋ AI 改善提案レポート閲覧</p>
+          </div>
+        </div>
+
+        <div class="subtab-bar">
+          <button class="subtab-btn active" data-subtab="fts" type="button">FTS5 横断検索</button>
+          <button class="subtab-btn" data-subtab="advice" type="button">AI 改善提案ビューア</button>
+        </div>
+
+        <div id="subtab-fts" class="subtab-panel active">
+          <form id="searchForm" class="filter-bar">
+            <div class="filter-group grow">
+              <label for="srQuery">検索キーワード（日本語・英語対応）</label>
+              <input id="srQuery" type="text" placeholder="例: テスト失敗 / CS0246 / DI（2文字以下は自動で LIKE 検索）" />
+            </div>
+            <div class="filter-group">
+              <label for="srOp">操作種別</label>
+              <select id="srOp">
+                <option value="">すべて</option>
+                <option value="chat">chat</option>
+                <option value="execute_tool">execute_tool</option>
+                <option value="invoke_agent">invoke_agent</option>
+              </select>
+            </div>
+            <div class="filter-group">
+              <label for="srSession">セッション ID</label>
+              <input id="srSession" type="text" placeholder="任意" />
+            </div>
+            <div class="filter-group">
+              <label>&nbsp;</label>
+              <button class="btn btn-primary" type="submit">検索</button>
+            </div>
+          </form>
+
+          <div class="card">
+            <div class="pane-title-row">
+              <h3>検索結果</h3>
+              <div id="srMetaRow" class="sr-meta-row"></div>
+            </div>
+            <div id="srResults" class="search-results">
+              <p class="empty-note">キーワードを入力して検索してください。</p>
+            </div>
+          </div>
+        </div>
+
+        <div id="subtab-advice" class="subtab-panel">
+          <div class="advice-layout">
+            <div class="card advice-list-card">
+              <div class="pane-title-row">
+                <h3>レポート一覧</h3>
+                <button id="btnRefreshReports" class="btn btn-sm" type="button">更新</button>
+              </div>
+              <div id="repList" class="report-file-list"></div>
+            </div>
+
+            <div class="card advice-viewer-card">
+              <div class="pane-title-row">
+                <h3 id="repViewerTitle">レポートを選択してください</h3>
+                <button id="btnToggleRawMd" class="btn btn-sm hidden" type="button">生 Markdown 表示</button>
+              </div>
+              <div id="repViewerMeta" class="muted mb-12"></div>
+              <div id="repRenderedBody" class="md-body"></div>
+              <pre id="repRawBody" class="raw-md hidden"></pre>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/assets/vendor/chart.umd.min.js"></script>
+  <script src="/assets/app.js"></script>
+</body>
+</html>

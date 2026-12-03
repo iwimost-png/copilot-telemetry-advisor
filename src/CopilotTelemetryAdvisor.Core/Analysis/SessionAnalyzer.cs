@@ -232,7 +232,15 @@ public sealed class SessionAnalyzer
         };
     }
 
-    private InefficientSessionReport EvaluateSession(SessionAnalysisData session)
+    internal static readonly (string RuleId, string Category)[] CanonicalAnomalyPatterns =
+    [
+        ("R1_HIGH_TURN_COUNT", "迷走・手戻りセッション"),
+        ("R2_TOOL_FAILURE_CHAIN", "ツール失敗連鎖"),
+        ("R3_CONTEXT_BLOAT_OR_LOW_CACHE", "コンテキスト肥大・キャッシュ効率低下"),
+        ("R4_OVERPROVISIONED_MODEL", "モデル過剰選択")
+    ];
+
+    internal InefficientSessionReport EvaluateSession(SessionAnalysisData session)
     {
         var thresholds = _options.Thresholds;
         var chatTurns = session.ChatSpans.Count;

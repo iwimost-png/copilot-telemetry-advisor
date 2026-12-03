@@ -19,9 +19,23 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
     <Content Include="appsettings.json">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Web/wwwroot/index.html" LogicalName="CopilotTelemetryAdvisor.Cli.Web.wwwroot.index.html" />
+    <EmbeddedResource Include="Web/wwwroot/app.css" LogicalName="CopilotTelemetryAdvisor.Cli.Web.wwwroot.app.css" />
+    <EmbeddedResource Include="Web/wwwroot/app.js" LogicalName="CopilotTelemetryAdvisor.Cli.Web.wwwroot.app.js" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="CopilotTelemetryAdvisor.Tests" />
   </ItemGroup>
 
 </Project>

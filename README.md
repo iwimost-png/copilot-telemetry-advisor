@@ -325,12 +325,13 @@ Web UI には以下の 4 画面を備えています：
 
 ## 収集データ・出力レポートのサンプル例
 
-実際に収集される JSONL と、Phase 2 / Phase 3 で生成されるレポートの具体例は [docs/examples/README.md](docs/examples/README.md) にまとめています。
+実際に収集される JSONL と、Phase 2〜4 で生成されるレポートの具体例は [docs/examples/README.md](docs/examples/README.md) にまとめています。
 
 - [docs/examples/traces.example.jsonl](docs/examples/traces.example.jsonl) — マスキング済み OTLP JSONL 収集例（10 セッション・46 スパン）
 - [docs/examples/analysis.example.json](docs/examples/analysis.example.json) — Phase 2 `analyze` の構造化 JSON 出力例
 - [docs/examples/summary.example.md](docs/examples/summary.example.md) — Phase 2 `analyze` の週次サマリー Markdown 出力例
 - [docs/examples/advice.example.md](docs/examples/advice.example.md) — Phase 3 `advise` の AI 改善提案レポート出力例
+- [docs/examples/team-report.example.html](docs/examples/team-report.example.html) — Phase 4 `report` のチーム共有用・完全オフライン単一 HTML レポート出力例（Chart.js 同梱・チャット本文非掲載）
 
 ---
 

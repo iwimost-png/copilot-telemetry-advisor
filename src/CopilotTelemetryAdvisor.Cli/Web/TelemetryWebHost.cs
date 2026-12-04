@@ -81,7 +81,7 @@ internal static class TelemetryWebHost
 
         var app = builder.Build();
 
-        // Security headers on every response (zero external script/style origins allowed)
+        // Security headers & safe JSON API error handling on every response
         app.Use(async (ctx, next) =>
         {
             ctx.Response.Headers["Content-Security-Policy"] =
@@ -90,12 +90,35 @@ internal static class TelemetryWebHost
             ctx.Response.Headers["X-Frame-Options"] = "DENY";
             ctx.Response.Headers["Referrer-Policy"] = "no-referrer";
 
-            if (ctx.Request.Path.StartsWithSegments("/api"))
+            bool isApi = ctx.Request.Path.StartsWithSegments("/api");
+            if (isApi)
             {
                 ctx.Response.Headers["Cache-Control"] = "no-store";
             }
 
-            await next();
+            try
+            {
+                await next();
+            }
+            catch (OperationCanceledException) when (ctx.RequestAborted.IsCancellationRequested)
+            {
+                // Client disconnected
+            }
+            catch (Exception ex) when (isApi && !ctx.Response.HasStarted)
+            {
+                int statusCode = ex is Microsoft.Data.Sqlite.SqliteException or FileNotFoundException
+                    ? StatusCodes.Status503ServiceUnavailable
+                    : StatusCodes.Status500InternalServerError;
+                string safeMsg = ex is FileNotFoundException
+                    ? "SQLite database file is currently unavailable."
+                    : ex is Microsoft.Data.Sqlite.SqliteException sqlEx
+                        ? $"Database query error (SQLite code {sqlEx.SqliteErrorCode})."
+                        : "Unexpected server error while querying telemetry data.";
+
+                ctx.Response.StatusCode = statusCode;
+                ctx.Response.ContentType = "application/json; charset=utf-8";
+                await ctx.Response.WriteAsync(JsonSerializer.Serialize(new { error = safeMsg }, ApiJsonOptions));
+            }
         });
 
         // Embedded offline static assets (zero npm build / zero CDN)

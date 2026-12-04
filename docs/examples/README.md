@@ -1,6 +1,6 @@
 # 収集データ・出力レポート サンプル集 (`docs/examples/`)
 
-このディレクトリには、Phase 1〜3 を通して **実際にどのようなデータが収集され、どの形式の JSON / Markdown レポートが出力されるか** を確認できるサンプルファイルを一式まとめています。
+このディレクトリには、Phase 1〜4 を通して **実際にどのようなデータが収集され、どの形式の JSON / Markdown / 単一オフライン HTML レポートが出力されるか** を確認できるサンプルファイルを一式まとめています。
 
 > すべてのサンプルデータはダミーの匿名化データであり、機密文字列は `[REDACTED]` に置換済みです。
 
@@ -14,6 +14,7 @@
 | **2. ルール抽出 JSON（Phase 2）** | [analysis.example.json](analysis.example.json) | `cli analyze`（実 CLI で生成） | `gen_ai.operation.name == "chat"` のみで集計した全体 KPI・モデル別メトリクス・失敗ツール統計・4 ルールでスコア化された非効率セッション詳細（Phase 3 への入力） |
 | **3. 週次サマリー MD（Phase 2）** | [summary.example.md](summary.example.md) | `cli analyze`（実 CLI で生成） | 人間がそのまま読める週次レポート（全体 KPI・モデル別加重キャッシュヒット率表・エラーツール上位・抽出セッション 3 件の根拠一覧） |
 | **4. AI 改善提案 MD（Phase 3）** | [advice.example.md](advice.example.md) | `cli advise`（出力イメージ） | 上記の `analysis.example.json` を根拠にした具体的な `copilot-instructions.md` 差分提案（`diff`）、新規 `SKILL.md` / `.prompt.md` 候補、モデル使い分け表、P0/P1 チェックリスト |
+| **5. チーム共有用単一 HTML（Phase 4）** | [team-report.example.html](team-report.example.html) | `cli report`（実 CLI で生成） | ブラウザで直接開ける完全オフライン単一 HTML（Chart.js MIT 同梱・CDN なし）。KPI カード・日別モデル別トークン推移・加重キャッシュ率比較・ツールランキング・非効率 4 パターン集計（チャット本文＆ツール入出力なし）・[advice.example.md](advice.example.md) の安全整形掲載 |
 
 ---
 
@@ -33,7 +34,7 @@
 
 ## 手元でサンプルを再現実行してみる
 
-`traces.example.jsonl` をそのまま自分の CLI に食わせて、SQLite 取り込み・分析・プロンプト事前確認を体験できます（テスト用の一時フォルダを使うため本番 `data/` は汚しません）。
+`traces.example.jsonl` をそのまま自分の CLI に食わせて、SQLite 取り込み・分析・プロンプト事前確認・単一 HTML レポート生成・Web UI 閲覧を体験できます（テスト用の一時フォルダを使うため本番 `data/` は汚しません）。
 
 ```powershell
 # 1. 一時ディレクトリにサンプル JSONL を配置
@@ -48,4 +49,8 @@ dotnet run --project src/CopilotTelemetryAdvisor.Cli -- search --query "トー�
 
 # 3. Phase 3: API キー不要で LLM 投入プロンプトを事前確認
 dotnet run --project src/CopilotTelemetryAdvisor.Cli -- advise --repo . --out-dir "$tmp\out" --dry-run-prompt
+
+# 4. Phase 4: チーム共有用・単一オフライン HTML レポート生成 / ローカル Web UI 起動
+dotnet run --project src/CopilotTelemetryAdvisor.Cli -- report --db "$tmp\demo.db" --from 2026-12-01 --to 2026-12-03 --advice .\docs\examples\advice.example.md --out "$tmp\out\team-report.html"
+dotnet run --project src/CopilotTelemetryAdvisor.Cli -- serve --db "$tmp\demo.db" --reports-dir .\docs\examples --port 5000 --open
 ```

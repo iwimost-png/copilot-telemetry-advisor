@@ -273,7 +273,7 @@ public sealed class TelemetryReadRepository
         var clientBuckets = new Dictionary<string, ClientAccumulator>(StringComparer.OrdinalIgnoreCase);
         var toolBuckets = new Dictionary<string, ToolAccumulator>(StringComparer.OrdinalIgnoreCase);
 
-        var evaluator = new SessionAnalyzer(new TelemetryRepository(_dbPath), options);
+        var evaluator = new SessionAnalyzer(options);
         var patternSessionCounts = SessionAnalyzer.CanonicalAnomalyPatterns
             .ToDictionary(p => p.RuleId, _ => 0, StringComparer.Ordinal);
         int flaggedSessions = 0;
@@ -305,19 +305,6 @@ public sealed class TelemetryReadRepository
                 cAcc.OutputTokens += chat.Record.OutputTokens;
                 cAcc.CacheReadInputTokens += chat.Record.CacheReadInputTokens;
 
-                var dateKey = ExtractDateKey(chat.Record.StartTimeUtc);
-                if (!dailyBuckets.TryGetValue(dateKey, out var dAcc))
-                {
-                    dAcc = new DailyAccumulator(dateKey);
-                    dailyBuckets[dateKey] = dAcc;
-                }
-                dAcc.ChatTurns++;
-                dAcc.InputTokens += chat.Record.InputTokens;
-                dAcc.OutputTokens += chat.Record.OutputTokens;
-                dAcc.CacheReadInputTokens += chat.Record.CacheReadInputTokens;
-                dAcc.ModelInputTokens.TryGetValue(chat.Record.EffectiveModel, out var existingModelTok);
-                dAcc.ModelInputTokens[chat.Record.EffectiveModel] = existingModelTok + chat.Record.InputTokens;
-
                 if (!modelBuckets.TryGetValue(chat.Record.EffectiveModel, out var mAcc))
                 {
                     mAcc = new ModelAccumulator(chat.Record.EffectiveModel);
@@ -330,6 +317,19 @@ public sealed class TelemetryReadRepository
                 mAcc.CacheReadInputTokens += chat.Record.CacheReadInputTokens;
                 mAcc.CacheCreationInputTokens += chat.Record.CacheCreationInputTokens;
                 mAcc.DurationsMs.Add(Math.Max(0, chat.Record.DurationMs));
+
+                var dateKey = ExtractDateKey(chat.Record.StartTimeUtc);
+                if (!dailyBuckets.TryGetValue(dateKey, out var dAcc))
+                {
+                    dAcc = new DailyAccumulator(dateKey);
+                    dailyBuckets[dateKey] = dAcc;
+                }
+                dAcc.ChatTurns++;
+                dAcc.InputTokens += chat.Record.InputTokens;
+                dAcc.OutputTokens += chat.Record.OutputTokens;
+                dAcc.CacheReadInputTokens += chat.Record.CacheReadInputTokens;
+                dAcc.ModelInputTokens.TryGetValue(mAcc.Model, out var existingModelTok);
+                dAcc.ModelInputTokens[mAcc.Model] = existingModelTok + chat.Record.InputTokens;
             }
 
             foreach (var tc in sess.ToolCalls)
@@ -520,7 +520,7 @@ public sealed class TelemetryReadRepository
         var loaded = await LoadFilteredSessionsAsync(filter, cancellationToken);
         var (fromStr, toStr) = ResolveDisplayBounds(filter, loaded);
 
-        var evaluator = new SessionAnalyzer(new TelemetryRepository(_dbPath), options);
+        var evaluator = new SessionAnalyzer(options);
         var patternSessionCounts = SessionAnalyzer.CanonicalAnomalyPatterns
             .ToDictionary(p => p.RuleId, _ => 0, StringComparer.Ordinal);
         var items = new List<AnomalySessionItem>();
@@ -633,13 +633,14 @@ public sealed class TelemetryReadRepository
                 MAX(sp.duration_ms) AS max_dur_ms,
                 COUNT(*) AS span_count,
                 SUM(CASE WHEN sp.operation_name = 'chat' THEN 1 ELSE 0 END) AS chat_turns,
-                SUM(CASE WHEN sp.operation_name = 'execute_tool' THEN 1 ELSE 0 END) AS tool_calls,
-                SUM(CASE WHEN sp.status_code = 'ERROR' THEN 1 ELSE 0 END) AS error_count,
+                COUNT(tc.id) AS tool_calls,
+                SUM(CASE WHEN sp.status_code = 'ERROR' OR COALESCE(tc.is_error, 0) != 0 THEN 1 ELSE 0 END) AS error_count,
                 SUM(CASE WHEN sp.operation_name = 'chat' THEN COALESCE(sp.input_tokens, 0) ELSE 0 END) AS chat_input_tokens,
                 SUM(CASE WHEN sp.operation_name = 'chat' THEN COALESCE(sp.output_tokens, 0) ELSE 0 END) AS chat_output_tokens,
                 SUM(CASE WHEN sp.operation_name = 'chat' THEN COALESCE(sp.cache_read_input_tokens, 0) ELSE 0 END) AS chat_cache_read_tokens
             FROM spans sp
             LEFT JOIN sessions se ON se.session_id = sp.session_id
+            LEFT JOIN tool_calls tc ON tc.span_row_id = sp.id
             WHERE 1 = 1
             """);
 
@@ -848,7 +849,8 @@ public sealed class TelemetryReadRepository
         foreach (var sp in rawSpans)
         {
             repo ??= ToolClassifier.ExtractRepository(sp.AttributesJson);
-            if (string.Equals(sp.StatusCode, "ERROR", StringComparison.OrdinalIgnoreCase))
+            bool hasToolError = toolPayloadBySpanRowId.TryGetValue(sp.RowId, out var tp) && tp.IsError;
+            if (string.Equals(sp.StatusCode, "ERROR", StringComparison.OrdinalIgnoreCase) || hasToolError)
                 errorCount++;
 
             if (string.Equals(sp.OperationName, "chat", StringComparison.OrdinalIgnoreCase))
@@ -1330,10 +1332,17 @@ public sealed class TelemetryReadRepository
             var resModel = reader.IsDBNull(5) ? null : reader.GetString(5);
             var attrsJson = reader.IsDBNull(6) ? null : reader.GetString(6);
 
-            if (info.RootSpanName is null || string.IsNullOrEmpty(parentId))
+            if (string.IsNullOrEmpty(parentId))
             {
-                if (string.IsNullOrEmpty(parentId) || info.RootSpanName is null)
+                if (!info.HasExplicitRoot)
+                {
                     info.RootSpanName = spanName;
+                    info.HasExplicitRoot = true;
+                }
+            }
+            else if (info.RootSpanName is null)
+            {
+                info.RootSpanName = spanName;
             }
 
             if (info.PrimaryModel is null && string.Equals(opName, "chat", StringComparison.OrdinalIgnoreCase))
@@ -1541,6 +1550,7 @@ public sealed class TelemetryReadRepository
 
     private sealed class TraceMetaInfo
     {
+        public bool HasExplicitRoot { get; set; }
         public string? RootSpanName { get; set; }
         public string? PrimaryModel { get; set; }
         public string? Repository { get; set; }

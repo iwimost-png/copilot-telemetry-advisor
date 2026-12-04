@@ -244,6 +244,29 @@ body {
 }
 
 .chart-box { position: relative; height: 270px; width: 100%; }
+.chart-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  font-size: 0.86rem;
+  font-style: italic;
+  background: #f8fafc;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  text-align: center;
+  padding: 12px;
+}
+
+.active-filter-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  align-self: center;
+}
 
 .cat-pills { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
 
@@ -553,6 +576,10 @@ details.payload-box > summary {
 .md-body h3 { font-size: 1.0rem; margin: 12px 0 6px; }
 .md-body p { margin: 8px 0; }
 .md-body ul, .md-body ol { margin: 6px 0; padding-left: 22px; }
+.md-body li.md-task-item { list-style: none; margin-left: -18px; }
+.md-body .md-check { display: inline-block; margin-right: 4px; font-size: 1.05em; }
+.md-body .md-check-on { color: var(--good); }
+.md-body .md-check-off { color: var(--muted); }
 .md-body blockquote {
   margin: 10px 0;
   padding: 8px 12px;
@@ -569,8 +596,8 @@ details.payload-box > summary {
   font-size: 0.82rem;
 }
 .md-body pre.md-code code { background: transparent; padding: 0; color: inherit; }
-.md-body .diff-add { display: block; background: rgba(16, 185, 129, 0.22); color: #a7f3d0; }
-.md-body .diff-del { display: block; background: rgba(239, 68, 68, 0.22); color: #fecaca; }
+.md-body .diff-add { display: inline-block; min-width: 100%; background: rgba(16, 185, 129, 0.22); color: #a7f3d0; }
+.md-body .diff-del { display: inline-block; min-width: 100%; background: rgba(239, 68, 68, 0.22); color: #fecaca; }
 .md-table-wrap { overflow-x: auto; margin: 10px 0; }
 
 .empty-state, .empty-note { color: var(--muted); font-style: italic; }

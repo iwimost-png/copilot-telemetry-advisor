@@ -387,6 +387,85 @@ public sealed class WebUiApiTests : IDisposable
         ]);
     }
 
+    [Fact]
+    public async Task TracesSummaryAndDetail_AgreeOnToolErrorCount_AndKeepEarliestRootSpan()
+    {
+        var repo = new TelemetryRepository(_dbPath);
+        await repo.InitializeAsync();
+        var t0 = new DateTimeOffset(2026, 12, 2, 10, 0, 0, TimeSpan.Zero);
+
+        await repo.InsertSpansBatchAsync([
+            // Earliest explicit root span
+            new ParsedSpan
+            {
+                TraceId = "trace-multiroot", SpanId = "sp-root-1", ParentSpanId = null, SessionId = "sess-mr",
+                SourceClient = "vscode-chat", SpanName = "invoke_agent", OperationName = "invoke_agent",
+                StartTimeUnixNano = ToUnixNano(t0), EndTimeUnixNano = ToUnixNano(t0.AddSeconds(5)),
+                StartTimeUtc = TelemetryRepository.FormatUtc(t0), EndTimeUtc = TelemetryRepository.FormatUtc(t0.AddSeconds(5)),
+                DurationMs = 5000, StatusCode = "OK"
+            },
+            // Second root span with StatusCode=UNSET but tool_calls.is_error=true (e.g. gen_ai.tool.call.error=true)
+            new ParsedSpan
+            {
+                TraceId = "trace-multiroot", SpanId = "sp-root-2", ParentSpanId = null, SessionId = "sess-mr",
+                SourceClient = "vscode-chat", SpanName = "execute_tool run_in_terminal", OperationName = "execute_tool",
+                StartTimeUnixNano = ToUnixNano(t0.AddSeconds(2)), EndTimeUnixNano = ToUnixNano(t0.AddSeconds(3)),
+                StartTimeUtc = TelemetryRepository.FormatUtc(t0.AddSeconds(2)), EndTimeUtc = TelemetryRepository.FormatUtc(t0.AddSeconds(3)),
+                DurationMs = 1000, StatusCode = "UNSET",
+                ToolCall = new ParsedToolCall
+                {
+                    ToolName = "run_in_terminal",
+                    IsError = true,
+                    ErrorType = "NonZeroExit"
+                }
+            }
+        ]);
+
+        var readRepo = new TelemetryReadRepository(_dbPath);
+        var summaries = await readRepo.GetTracesAsync(sessionId: "sess-mr");
+        var detail = await readRepo.GetTraceDetailAsync("trace-multiroot");
+
+        Assert.Single(summaries);
+        Assert.NotNull(detail);
+        Assert.Equal("invoke_agent", summaries[0].RootSpanName);
+        Assert.Equal(1, summaries[0].ToolCallCount);
+        Assert.Equal(1, summaries[0].ErrorCount);
+        Assert.Equal(1, detail!.ToolCallCount);
+        Assert.Equal(1, detail.ErrorCount);
+    }
+
+    [Fact]
+    public async Task WebUi_ReturnsCleanJson503_WhenSqliteDbBecomesUnavailable()
+    {
+        var missingDb = Path.Combine(_tempDir, "does-not-exist.db");
+        await using var app = TelemetryWebHost.BuildApplication(new WebServerOptions
+        {
+            DbPath = missingDb,
+            ReportsDir = _reportsDir,
+            Host = "127.0.0.1",
+            Port = 0
+        });
+
+        await app.StartAsync();
+        try
+        {
+            var server = app.Services.GetRequiredService<IServer>();
+            var baseUrl = server.Features.Get<IServerAddressesFeature>()!.Addresses.First();
+            using var http = new HttpClient { BaseAddress = new Uri(baseUrl) };
+
+            var res = await http.GetAsync("/api/meta");
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, res.StatusCode);
+            var body = await res.Content.ReadAsStringAsync();
+            var doc = JsonDocument.Parse(body);
+            Assert.Contains("unavailable", doc.RootElement.GetProperty("error").GetString(), StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain(missingDb, body, StringComparison.Ordinal); // must not leak full server path
+        }
+        finally
+        {
+            await app.StopAsync();
+        }
+    }
+
     private static long ToUnixNano(DateTimeOffset dto) =>
         (dto.ToUniversalTime() - DateTimeOffset.UnixEpoch).Ticks * 100L;
 }

@@ -19,7 +19,7 @@ public static class ChatMessageParser
         var trimmed = raw.Trim();
         var results = new List<ParsedChatMessage>();
 
-        if (TryParseJsonPayload(trimmed, results) && results.Count > 0)
+        if (TryParseJsonPayload(trimmed, isInput, results) && results.Count > 0)
             return results;
 
         // Handle newline-concatenated payloads (e.g., span attributes + span events)
@@ -31,7 +31,7 @@ public static class ChatMessageParser
             foreach (var line in lines)
             {
                 var before = lineResults.Count;
-                if (TryParseJsonPayload(line, lineResults) && lineResults.Count > before)
+                if (TryParseJsonPayload(line, isInput, lineResults) && lineResults.Count > before)
                 {
                     parsedAnyJson = true;
                 }
@@ -48,7 +48,7 @@ public static class ChatMessageParser
         return [CreateMessage(isInput ? "user" : "assistant", trimmed)];
     }
 
-    private static bool TryParseJsonPayload(string text, List<ParsedChatMessage> target)
+    private static bool TryParseJsonPayload(string text, bool isInput, List<ParsedChatMessage> target)
     {
         if (!text.StartsWith('[') && !text.StartsWith('{'))
             return false;
@@ -61,14 +61,14 @@ public static class ChatMessageParser
             {
                 foreach (var item in root.EnumerateArray())
                 {
-                    CollectMessage(item, target);
+                    CollectMessage(item, isInput, target);
                 }
                 return target.Count > 0;
             }
 
             if (root.ValueKind == JsonValueKind.Object)
             {
-                CollectMessage(root, target);
+                CollectMessage(root, isInput, target);
                 return target.Count > 0;
             }
         }
@@ -80,14 +80,14 @@ public static class ChatMessageParser
         return false;
     }
 
-    private static void CollectMessage(JsonElement item, List<ParsedChatMessage> target)
+    private static void CollectMessage(JsonElement item, bool isInput, List<ParsedChatMessage> target)
     {
         if (item.ValueKind != JsonValueKind.Object)
             return;
 
         if (item.TryGetProperty("message", out var nestedMsg) && nestedMsg.ValueKind == JsonValueKind.Object)
         {
-            CollectMessage(nestedMsg, target);
+            CollectMessage(nestedMsg, isInput, target);
             return;
         }
 
@@ -95,6 +95,13 @@ public static class ChatMessageParser
             ? roleEl.GetString() ?? string.Empty
             : string.Empty;
         string role = NormalizeRole(rawRole);
+        if (role == "unknown")
+        {
+            if (item.TryGetProperty("tool_call_id", out _))
+                role = "tool";
+            else if (string.IsNullOrWhiteSpace(rawRole))
+                role = isInput ? "user" : "assistant";
+        }
 
         var parts = new List<string>();
 

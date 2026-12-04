@@ -335,6 +335,126 @@ public sealed class TeamHtmlReportTests : IDisposable
         Assert.True(File.Exists(weeklyHtmlOut));
     }
 
+    [Fact]
+    public void SafeMarkdownRenderer_PreservesCSharpHeadings_ProtectsUrlUnderscores_AndSupportsCodeInLinks()
+    {
+        var md = """
+            ## C# 設計ガイド
+            ### Title With Closing Hashes ###
+            See [API Docs](https://example.com/my_repo_name/v2_guide) and [`Program.cs`](https://example.com/src_a_b/Program.cs).
+
+            - [ ] Pending task
+            - [x] Done task
+
+            ```diff
+             unchanged
+            +added line
+            -removed line
+            ```
+            """;
+
+        var html = SafeMarkdownRenderer.Render(md);
+
+        Assert.Contains("<h2>C# 設計ガイド</h2>", html, StringComparison.Ordinal);
+        Assert.Contains("<h3>Title With Closing Hashes</h3>", html, StringComparison.Ordinal);
+        Assert.Contains("href=\"https://example.com/my_repo_name/v2_guide\"", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("<em>repo</em>", html, StringComparison.Ordinal);
+        Assert.Contains("<a href=\"https://example.com/src_a_b/Program.cs\" target=\"_blank\" rel=\"noopener noreferrer\"><code>Program.cs</code></a>", html, StringComparison.Ordinal);
+        Assert.Contains("<li class=\"md-task-item\"><span class=\"md-check md-check-off\">&#9744;</span> Pending task</li>", html, StringComparison.Ordinal);
+        Assert.Contains("<li class=\"md-task-item\"><span class=\"md-check md-check-on\">&#9745;</span> Done task</li>", html, StringComparison.Ordinal);
+        Assert.Contains("<span class=\"diff-add\">+added line</span>\n<span class=\"diff-del\">-removed line</span></code></pre>", html, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ChatMessageParser_InfersFallbackRole_WhenRoleIsOmitted()
+    {
+        var inputMsgs = CopilotTelemetryAdvisor.Core.Analysis.ChatMessageParser.Parse("[{\"content\":\"質問テキスト\"}]", isInput: true);
+        Assert.Single(inputMsgs);
+        Assert.Equal("user", inputMsgs[0].Role);
+
+        var outputMsgs = CopilotTelemetryAdvisor.Core.Analysis.ChatMessageParser.Parse("[{\"content\":\"応答テキスト\"}]", isInput: false);
+        Assert.Single(outputMsgs);
+        Assert.Equal("assistant", outputMsgs[0].Role);
+
+        var toolMsgs = CopilotTelemetryAdvisor.Core.Analysis.ChatMessageParser.Parse("[{\"tool_call_id\":\"call_1\",\"content\":\"result\"}]", isInput: true);
+        Assert.Single(toolMsgs);
+        Assert.Equal("tool", toolMsgs[0].Role);
+    }
+
+    [Fact]
+    public async Task Overview_UnifiesCaseInsensitiveModelKeysInDailyBreakdown()
+    {
+        var repo = new TelemetryRepository(_dbPath);
+        await repo.InitializeAsync();
+        var t0 = new DateTimeOffset(2026, 12, 1, 10, 0, 0, TimeSpan.Zero);
+
+        await repo.InsertSpansBatchAsync([
+            new ParsedSpan
+            {
+                TraceId = "tr-case-1", SpanId = "sp-1", ParentSpanId = null, SessionId = "sess-case",
+                SourceClient = "vscode-chat", SpanName = "chat", OperationName = "chat",
+                RequestModel = "GPT-4.1", ResponseModel = "GPT-4.1",
+                StartTimeUnixNano = ToUnixNano(t0), EndTimeUnixNano = ToUnixNano(t0.AddSeconds(1)),
+                StartTimeUtc = TelemetryRepository.FormatUtc(t0), EndTimeUtc = TelemetryRepository.FormatUtc(t0.AddSeconds(1)),
+                DurationMs = 1000, StatusCode = "OK", InputTokens = 3_000, OutputTokens = 100, CacheReadInputTokens = 1_500
+            },
+            new ParsedSpan
+            {
+                TraceId = "tr-case-1", SpanId = "sp-2", ParentSpanId = null, SessionId = "sess-case",
+                SourceClient = "vscode-chat", SpanName = "chat", OperationName = "chat",
+                RequestModel = "gpt-4.1", ResponseModel = "gpt-4.1",
+                StartTimeUnixNano = ToUnixNano(t0.AddSeconds(2)), EndTimeUnixNano = ToUnixNano(t0.AddSeconds(3)),
+                StartTimeUtc = TelemetryRepository.FormatUtc(t0.AddSeconds(2)), EndTimeUtc = TelemetryRepository.FormatUtc(t0.AddSeconds(3)),
+                DurationMs = 1000, StatusCode = "OK", InputTokens = 7_000, OutputTokens = 200, CacheReadInputTokens = 5_500
+            }
+        ]);
+
+        var readRepo = new TelemetryReadRepository(_dbPath);
+        var ov = await readRepo.GetOverviewAsync(new TelemetryQueryFilter());
+
+        Assert.Single(ov.Models);
+        Assert.Single(ov.Daily);
+        var canonicalModel = ov.Models[0].Model;
+        Assert.True(ov.Daily[0].ModelInputTokens.TryGetValue(canonicalModel, out var combined));
+        Assert.Equal(10_000, combined);
+    }
+
+    [Fact]
+    public async Task ExampleTeamHtmlReport_IsStored_OfflineSafe_AndExcludesChatPayloads()
+    {
+        var repoRoot = FindRepoRoot();
+        var sampleHtmlPath = Path.Combine(repoRoot, "docs", "examples", "team-report.example.html");
+        Assert.True(File.Exists(sampleHtmlPath), $"Expected sample HTML at {sampleHtmlPath}");
+
+        var html = await File.ReadAllTextAsync(sampleHtmlPath, Encoding.UTF8);
+
+        // Matches analysis.example.json metrics (chat-only, weighted cache hit rate)
+        Assert.Contains("49.46%", html, StringComparison.Ordinal);
+        Assert.Contains("403,700", html, StringComparison.Ordinal);
+        Assert.Contains("Chart", html, StringComparison.Ordinal);
+
+        // Zero external CDN script/link references
+        Assert.DoesNotMatch(new Regex(@"<(?:script|link|img)[^>]+(?:src|href)\s*=\s*[""']https?://", RegexOptions.IgnoreCase), html);
+
+        // Zero chat messages or tool execution payloads from docs/examples/traces.example.jsonl
+        Assert.DoesNotContain("AuthService のトークン検証をリファクタして", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("リポジトリ全体のレガシーコントローラ20ファイル", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("Patch failed: target context mismatch", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("OrderDto のマッピングメソッドを追加して", html, StringComparison.Ordinal);
+    }
+
+    private static string FindRepoRoot()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null)
+        {
+            if (File.Exists(Path.Combine(dir.FullName, "src", "CopilotTelemetryAdvisor.sln")))
+                return dir.FullName;
+            dir = dir.Parent;
+        }
+        throw new InvalidOperationException("Repository root containing src/CopilotTelemetryAdvisor.sln not found.");
+    }
+
     private static long ToUnixNano(DateTimeOffset dto) =>
         (dto.ToUniversalTime() - DateTimeOffset.UnixEpoch).Ticks * 100L;
 }

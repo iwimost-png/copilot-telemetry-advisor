@@ -11,7 +11,9 @@
     currentTrace: null,
     selectedSpanId: null,
     currentReport: null,
-    showRawMd: false
+    showRawMd: false,
+    metaDateRange: { from: "", to: "" },
+    reqSeq: { overview: 0, anomalies: 0, traces: 0, traceDetail: 0, search: 0, report: 0 }
   };
 
   // ---------- Safe DOM Helpers (strictly textContent; NO raw HTML interpolation) ----------
@@ -44,6 +46,35 @@
     if (v < 1024) return `${v} B`;
     if (v < 1024 * 1024) return `${(v / 1024).toFixed(1)} KB`;
     return `${(v / (1024 * 1024)).toFixed(2)} MB`;
+  }
+
+  function lookupModelTokens(map, modelName) {
+    if (!map) return 0;
+    if (Object.prototype.hasOwnProperty.call(map, modelName)) return Number(map[modelName] || 0);
+    const target = String(modelName || "").toLowerCase();
+    for (const [k, v] of Object.entries(map)) {
+      if (k.toLowerCase() === target) return Number(v || 0);
+    }
+    return 0;
+  }
+
+  function setChartEmpty(canvasId, isEmpty, message) {
+    const canvas = document.getElementById(canvasId);
+    if (!canvas || !canvas.parentElement) return;
+    const box = canvas.parentElement;
+    let emptyEl = box.querySelector(".chart-empty");
+    if (isEmpty) {
+      if (!emptyEl) {
+        emptyEl = el("div", "chart-empty", message);
+        box.appendChild(emptyEl);
+      } else {
+        emptyEl.textContent = message;
+      }
+      canvas.classList.add("hidden");
+    } else {
+      if (emptyEl) emptyEl.remove();
+      canvas.classList.remove("hidden");
+    }
   }
 
   function showError(msg) {
@@ -148,9 +179,40 @@
     return params;
   }
 
+  function describeActiveFilters() {
+    const tags = [];
+    const preset = document.getElementById("ovPreset").value;
+    if (preset === "7") tags.push("期間: 直近7日");
+    else if (preset === "30") tags.push("期間: 直近30日");
+    else if (preset === "custom") {
+      const f = document.getElementById("ovFrom").value || "...";
+      const t = document.getElementById("ovTo").value || "...";
+      tags.push(`期間: ${f}〜${t}`);
+    }
+    const model = document.getElementById("ovModel").value;
+    const client = document.getElementById("ovClient").value;
+    const repo = document.getElementById("ovRepo").value;
+    if (model) tags.push(`モデル: ${model}`);
+    if (client) tags.push(`クライアント: ${client}`);
+    if (repo) tags.push(`リポジトリ: ${repo}`);
+    return tags;
+  }
+
+  function resetGlobalFilters() {
+    document.getElementById("ovPreset").value = "all";
+    document.getElementById("ovFrom").value = "";
+    document.getElementById("ovTo").value = "";
+    document.getElementById("ovCustomFromWrap").classList.add("hidden");
+    document.getElementById("ovCustomToWrap").classList.add("hidden");
+    document.getElementById("ovModel").value = "";
+    document.getElementById("ovClient").value = "";
+    document.getElementById("ovRepo").value = "";
+  }
+
   // ---------- View Navigation ----------
 
-  function switchView(viewName) {
+  function switchView(viewName, opts) {
+    const skipAutoLoad = opts && opts.skipAutoLoad;
     state.activeView = viewName;
     document.querySelectorAll(".nav-btn").forEach(btn => {
       btn.classList.toggle("active", btn.dataset.view === viewName);
@@ -158,6 +220,8 @@
     document.querySelectorAll(".view").forEach(v => {
       v.classList.toggle("active", v.id === `view-${viewName}`);
     });
+
+    if (skipAutoLoad) return;
 
     if (viewName === "overview") loadOverview();
     else if (viewName === "anomalies") loadAnomalies();
@@ -181,9 +245,10 @@
       document.getElementById("metaSessions").textContent = `セッション: ${fmtNum(s.totalSessions)}`;
       document.getElementById("metaSpans").textContent = `スパン: ${fmtNum(s.totalSpans)} (chat: ${fmtNum(s.totalChatSpans)})`;
       document.getElementById("metaCache").textContent = `全体キャッシュ率: ${s.weightedCacheHitRatePct.toFixed(2)}%`;
-      document.getElementById("metaRange").textContent = s.earliestSpanUtc
-        ? `${s.earliestSpanUtc.slice(0, 10)} .. ${(s.latestSpanUtc || "").slice(0, 10)}`
-        : "データなし";
+      const earliest = s.earliestSpanUtc ? s.earliestSpanUtc.slice(0, 10) : "";
+      const latest = s.latestSpanUtc ? s.latestSpanUtc.slice(0, 10) : "";
+      state.metaDateRange = { from: earliest, to: latest };
+      document.getElementById("metaRange").textContent = earliest ? `${earliest} .. ${latest}` : "データなし";
 
       populateSelect("ovModel", meta.availableModels, "すべて");
       populateSelect("ovClient", meta.availableClients, "すべて");
@@ -213,11 +278,14 @@
 
   async function loadOverview() {
     showError("");
+    const seq = ++state.reqSeq.overview;
     try {
       const params = buildFilterQueryParams();
       const data = await apiGet(`/api/overview?${params.toString()}`);
+      if (seq !== state.reqSeq.overview) return;
       renderOverview(data);
     } catch (err) {
+      if (seq !== state.reqSeq.overview) return;
       showError(`Overview 取得エラー: ${err.message}`);
     }
   }
@@ -253,20 +321,44 @@
   }
 
   function renderOverviewCharts(d) {
-    // 1. Daily trend
+    // 1. Daily trend (top 6 models + Other models bucket + weighted cache line)
     destroyChart("ovDaily");
-    const dailyCanvas = document.getElementById("ovDailyChart");
-    if (d.daily && d.daily.length > 0 && typeof Chart !== "undefined") {
+    const hasDaily = Boolean(d.daily && d.daily.length > 0 && typeof Chart !== "undefined");
+    setChartEmpty("ovDailyChart", !hasDaily, "対象条件の chat スパンデータがありません。");
+    if (hasDaily) {
+      const dailyCanvas = document.getElementById("ovDailyChart");
       const labels = d.daily.map(x => x.dateUtc);
       const topModels = (d.models || []).slice(0, 6).map(m => m.model);
       const datasets = topModels.map((mName, idx) => ({
         type: "bar",
         label: mName,
-        data: d.daily.map(day => (day.modelInputTokens && day.modelInputTokens[mName]) || 0),
+        data: d.daily.map(day => lookupModelTokens(day.modelInputTokens, mName)),
         backgroundColor: PALETTE[idx % PALETTE.length],
         stack: "tok",
+        maxBarThickness: 56,
         yAxisID: "y"
       }));
+      const trackedLower = new Set(topModels.map(n => n.toLowerCase()));
+      const otherData = d.daily.map(day => {
+        let sum = 0;
+        if (day.modelInputTokens) {
+          for (const [k, v] of Object.entries(day.modelInputTokens)) {
+            if (!trackedLower.has(k.toLowerCase())) sum += Number(v || 0);
+          }
+        }
+        return sum;
+      });
+      if (otherData.some(v => v > 0)) {
+        datasets.push({
+          type: "bar",
+          label: "その他モデル",
+          data: otherData,
+          backgroundColor: "#94a3b8",
+          stack: "tok",
+          maxBarThickness: 56,
+          yAxisID: "y"
+        });
+      }
       datasets.push({
         type: "line",
         label: "加重キャッシュ率 (%)",
@@ -275,6 +367,7 @@
         backgroundColor: "#059669",
         borderWidth: 2.5,
         tension: 0.25,
+        pointRadius: 5,
         yAxisID: "y1"
       });
       state.charts.ovDaily = new Chart(dailyCanvas, {
@@ -295,8 +388,10 @@
 
     // 2. Model share doughnut
     destroyChart("ovShare");
-    const shareCanvas = document.getElementById("ovModelShareChart");
-    if (d.models && d.models.length > 0 && typeof Chart !== "undefined") {
+    const hasModels = Boolean(d.models && d.models.length > 0 && typeof Chart !== "undefined");
+    setChartEmpty("ovModelShareChart", !hasModels, "モデル別データがありません。");
+    if (hasModels) {
+      const shareCanvas = document.getElementById("ovModelShareChart");
       state.charts.ovShare = new Chart(shareCanvas, {
         type: "doughnut",
         data: {
@@ -318,8 +413,9 @@
 
     // 3. Model cache hit rate
     destroyChart("ovCache");
-    const cacheCanvas = document.getElementById("ovCacheChart");
-    if (d.models && d.models.length > 0 && typeof Chart !== "undefined") {
+    setChartEmpty("ovCacheChart", !hasModels, "キャッシュ率データがありません。");
+    if (hasModels) {
+      const cacheCanvas = document.getElementById("ovCacheChart");
       state.charts.ovCache = new Chart(cacheCanvas, {
         type: "bar",
         data: {
@@ -328,7 +424,8 @@
             label: "加重キャッシュ率 (%)",
             data: d.models.map(m => m.weightedCacheHitRatePct),
             backgroundColor: d.models.map(m => m.weightedCacheHitRatePct >= 60 ? "#059669" : m.weightedCacheHitRatePct >= 40 ? "#d97706" : "#dc2626"),
-            borderRadius: 5
+            borderRadius: 5,
+            maxBarThickness: 32
           }]
         },
         options: {
@@ -350,16 +447,18 @@
     }
 
     destroyChart("ovTool");
-    const toolCanvas = document.getElementById("ovToolChart");
-    if (d.tools && d.tools.length > 0 && typeof Chart !== "undefined") {
+    const hasTools = Boolean(d.tools && d.tools.length > 0 && typeof Chart !== "undefined");
+    setChartEmpty("ovToolChart", !hasTools, "対象条件のツール呼び出しがありません。");
+    if (hasTools) {
+      const toolCanvas = document.getElementById("ovToolChart");
       const top = d.tools.slice(0, 10);
       state.charts.ovTool = new Chart(toolCanvas, {
         type: "bar",
         data: {
           labels: top.map(t => `[${t.category}] ${t.toolName}`),
           datasets: [
-            { label: "成功", data: top.map(t => Math.max(0, t.totalCalls - t.errorCount)), backgroundColor: "#2563eb", stack: "t" },
-            { label: "エラー", data: top.map(t => t.errorCount), backgroundColor: "#dc2626", stack: "t" }
+            { label: "成功", data: top.map(t => Math.max(0, t.totalCalls - t.errorCount)), backgroundColor: "#2563eb", stack: "t", maxBarThickness: 28 },
+            { label: "エラー", data: top.map(t => t.errorCount), backgroundColor: "#dc2626", stack: "t", maxBarThickness: 28 }
           ]
         },
         options: {
@@ -367,7 +466,7 @@
           responsive: true,
           maintainAspectRatio: false,
           plugins: { legend: { position: "bottom" } },
-          scales: { x: { stacked: true }, y: { stacked: true } }
+          scales: { x: { stacked: true, ticks: { precision: 0 } }, y: { stacked: true } }
         }
       });
     }
@@ -449,6 +548,8 @@
 
   async function loadAnomalies() {
     showError("");
+    const seq = ++state.reqSeq.anomalies;
+    renderAnomaliesActiveFilters();
     try {
       const params = buildFilterQueryParams();
       if (state.anomalyRule) params.set("rule", state.anomalyRule);
@@ -456,10 +557,31 @@
       params.set("dir", document.getElementById("anDir").value);
 
       const data = await apiGet(`/api/anomalies?${params.toString()}`);
+      if (seq !== state.reqSeq.anomalies) return;
       renderAnomalies(data);
     } catch (err) {
+      if (seq !== state.reqSeq.anomalies) return;
       showError(`Anomalies 取得エラー: ${err.message}`);
     }
+  }
+
+  function renderAnomaliesActiveFilters() {
+    const wrap = document.getElementById("anActiveFilters");
+    if (!wrap) return;
+    clear(wrap);
+    const tags = describeActiveFilters();
+    if (tags.length === 0) return;
+
+    for (const tag of tags) {
+      wrap.appendChild(el("span", "badge badge-std", tag));
+    }
+    const resetBtn = el("button", "btn btn-sm", "フィルタ解除");
+    resetBtn.type = "button";
+    resetBtn.addEventListener("click", () => {
+      resetGlobalFilters();
+      loadAnomalies();
+    });
+    wrap.appendChild(resetBtn);
   }
 
   function renderAnomalies(data) {
@@ -541,7 +663,7 @@
 
   function openTraceFromAnomaly(session) {
     state.traceSessionFilter = session.sessionId;
-    switchView("trace");
+    switchView("trace", { skipAutoLoad: true });
     loadTraceList(session.sessionId, session.primaryTraceId);
   }
 
@@ -556,6 +678,7 @@
 
   async function loadTraceList(sessionId, autoOpenTraceId) {
     showError("");
+    const seq = ++state.reqSeq.traces;
     const clearBtn = document.getElementById("btnClearSessionFilter");
     clearBtn.classList.toggle("hidden", !sessionId);
 
@@ -564,6 +687,7 @@
       if (sessionId) params.set("sessionId", sessionId);
       params.set("limit", "100");
       const traces = await apiGet(`/api/traces?${params.toString()}`);
+      if (seq !== state.reqSeq.traces) return;
 
       const sel = document.getElementById("trSelect");
       clear(sel);
@@ -584,10 +708,17 @@
 
       const targetId = autoOpenTraceId || (traces && traces.length > 0 ? traces[0].traceId : null);
       if (targetId) {
+        // Ensure dropdown reflects targetId even when opening an older trace not in top 100
+        if (!Array.from(sel.options).some(o => o.value === targetId)) {
+          const extra = el("option", "", `trace: ${targetId}`);
+          extra.value = targetId;
+          sel.insertBefore(extra, sel.firstChild);
+        }
         sel.value = targetId;
         await loadTraceDetail(targetId);
       }
     } catch (err) {
+      if (seq !== state.reqSeq.traces) return;
       showError(`トレース一覧取得エラー: ${err.message}`);
     }
   }
@@ -595,14 +726,17 @@
   async function loadTraceDetail(traceId) {
     if (!traceId) return;
     showError("");
+    const seq = ++state.reqSeq.traceDetail;
     document.getElementById("trInputId").value = traceId;
 
     try {
       const detail = await apiGet(`/api/traces/${encodeURIComponent(traceId)}`);
+      if (seq !== state.reqSeq.traceDetail) return;
       state.currentTrace = detail;
       state.selectedSpanId = detail.spans && detail.spans.length > 0 ? detail.spans[0].spanId : null;
       renderTraceDetail(detail);
     } catch (err) {
+      if (seq !== state.reqSeq.traceDetail) return;
       showError(`トレース詳細取得エラー: ${err.message}`);
     }
   }
@@ -781,12 +915,15 @@
 
   function renderConversations(detail) {
     const wrap = document.getElementById("trConversations");
+    const toggleBtn = document.getElementById("btnToggleLongMsgs");
     clear(wrap);
     if (!detail.conversations || detail.conversations.length === 0) {
+      if (toggleBtn) toggleBtn.classList.add("hidden");
       wrap.appendChild(el("p", "empty-note", "このトレースには chat メッセージが記録されていません。"));
       return;
     }
 
+    let hasCollapsed = false;
     for (const turn of detail.conversations) {
       const card = el("div", `turn-card${turn.spanId === state.selectedSpanId ? " highlight" : ""}`);
       card.dataset.spanId = turn.spanId;
@@ -805,11 +942,18 @@
         card.appendChild(el("p", "empty-note", "(メッセージ本文なし)"));
       } else {
         for (const msg of allMsgs) {
+          if (msg.collapseByDefault) hasCollapsed = true;
           card.appendChild(createMessageBubble(msg));
         }
       }
 
       wrap.appendChild(card);
+    }
+
+    if (toggleBtn) {
+      toggleBtn.classList.toggle("hidden", !hasCollapsed);
+      toggleBtn.dataset.expanded = "false";
+      toggleBtn.textContent = "折りたたみをすべて展開";
     }
   }
 
@@ -819,7 +963,7 @@
     bubble.appendChild(el("div", "msg-role-label", role));
 
     if (msg.collapseByDefault) {
-      const details = el("details", "payload-box");
+      const details = el("details", "payload-box msg-collapsible");
       const preview = msg.content.length > 90 ? `${msg.content.slice(0, 90).replace(/\s+/g, " ")}...` : msg.content;
       details.appendChild(el("summary", "", `長い ${role} メッセージ (${fmtNum(msg.content.length)} 文字) — クリックで展開: ${preview}`));
       details.appendChild(el("pre", "msg-text", msg.content));
@@ -850,19 +994,24 @@
     const session = document.getElementById("srSession").value.trim();
 
     if (!q) {
+      const meta = document.getElementById("srMetaRow");
+      clear(meta);
       const box = document.getElementById("srResults");
       clear(box);
       box.appendChild(el("p", "empty-note", "キーワードを入力してください。"));
       return;
     }
 
+    const seq = ++state.reqSeq.search;
     try {
       const params = new URLSearchParams({ q, limit: "50" });
       if (op) params.set("op", op);
       if (session) params.set("session", session);
       const data = await apiGet(`/api/search?${params.toString()}`);
+      if (seq !== state.reqSeq.search) return;
       renderSearchResults(data);
     } catch (err) {
+      if (seq !== state.reqSeq.search) return;
       showError(`検索エラー: ${err.message}`);
     }
   }
@@ -898,7 +1047,7 @@
       jumpBtn.type = "button";
       jumpBtn.addEventListener("click", () => {
         state.traceSessionFilter = h.sessionId;
-        switchView("trace");
+        switchView("trace", { skipAutoLoad: true });
         loadTraceList(h.sessionId, h.traceId);
       });
       top.appendChild(jumpBtn);
@@ -961,8 +1110,10 @@
 
   async function loadReportDetail(fileName) {
     showError("");
+    const seq = ++state.reqSeq.report;
     try {
       const detail = await apiGet(`/api/reports/${encodeURIComponent(fileName)}`);
+      if (seq !== state.reqSeq.report) return;
       state.currentReport = detail;
       state.showRawMd = false;
 
@@ -984,6 +1135,7 @@
         btn.classList.toggle("active", nameEl && nameEl.textContent === fileName);
       });
     } catch (err) {
+      if (seq !== state.reqSeq.report) return;
       showError(`レポート読込エラー: ${err.message}`);
     }
   }
@@ -999,7 +1151,13 @@
       const isCustom = document.getElementById("ovPreset").value === "custom";
       document.getElementById("ovCustomFromWrap").classList.toggle("hidden", !isCustom);
       document.getElementById("ovCustomToWrap").classList.toggle("hidden", !isCustom);
-      if (!isCustom) loadOverview();
+      if (isCustom) {
+        const fromEl = document.getElementById("ovFrom");
+        const toEl = document.getElementById("ovTo");
+        if (!fromEl.value && state.metaDateRange.from) fromEl.value = state.metaDateRange.from;
+        if (!toEl.value && state.metaDateRange.to) toEl.value = state.metaDateRange.to;
+      }
+      loadOverview();
     });
 
     ["ovFrom", "ovTo", "ovModel", "ovClient", "ovRepo"].forEach(id => {
@@ -1032,7 +1190,22 @@
       loadTraceList("", null);
     });
 
+    const toggleLongBtn = document.getElementById("btnToggleLongMsgs");
+    if (toggleLongBtn) {
+      toggleLongBtn.addEventListener("click", () => {
+        const expand = toggleLongBtn.dataset.expanded !== "true";
+        document.querySelectorAll("#trConversations details.msg-collapsible").forEach(d => {
+          d.open = expand;
+        });
+        toggleLongBtn.dataset.expanded = expand ? "true" : "false";
+        toggleLongBtn.textContent = expand ? "折りたたみをすべて閉じる" : "折りたたみをすべて展開";
+      });
+    }
+
     document.getElementById("searchForm").addEventListener("submit", runSearch);
+    document.getElementById("srOp").addEventListener("change", () => {
+      if (document.getElementById("srQuery").value.trim()) runSearch();
+    });
     document.querySelectorAll(".subtab-btn").forEach(btn => {
       btn.addEventListener("click", () => {
         const tab = btn.dataset.subtab;

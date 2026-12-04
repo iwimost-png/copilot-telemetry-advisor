@@ -196,6 +196,7 @@
               <option value="asc">昇順</option>
             </select>
           </div>
+          <div id="anActiveFilters" class="active-filter-row"></div>
           <div class="filter-meta" id="anSummaryText"></div>
         </div>
 
@@ -276,7 +277,10 @@
             <div class="card mt-16">
               <div class="pane-title-row">
                 <h3>会話履歴（ロール別表示）</h3>
-                <span id="trConvCountBadge" class="badge badge-std">0 turns</span>
+                <div class="inline-form">
+                  <button id="btnToggleLongMsgs" class="btn btn-sm hidden" type="button">折りたたみをすべて展開</button>
+                  <span id="trConvCountBadge" class="badge badge-std">0 turns</span>
+                </div>
               </div>
               <div id="trConversations" class="conv-list"></div>
             </div>

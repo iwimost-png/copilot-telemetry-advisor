@@ -8,12 +8,18 @@ namespace CopilotTelemetryAdvisor.Core.Analysis;
 
 public sealed class SessionAnalyzer
 {
-    private readonly TelemetryRepository _repository;
+    private readonly TelemetryRepository? _repository;
     private readonly AnalysisOptions _options;
 
     public SessionAnalyzer(TelemetryRepository repository, AnalysisOptions? options = null)
     {
-        _repository = repository;
+        _repository = repository ?? throw new ArgumentNullException(nameof(repository));
+        _options = options ?? new AnalysisOptions();
+    }
+
+    internal SessionAnalyzer(AnalysisOptions? options = null)
+    {
+        _repository = null;
         _options = options ?? new AnalysisOptions();
     }
 
@@ -22,6 +28,9 @@ public sealed class SessionAnalyzer
         DateTimeOffset toUtc,
         CancellationToken cancellationToken = default)
     {
+        if (_repository is null)
+            throw new InvalidOperationException("AnalyzePeriodAsync requires a TelemetryRepository instance.");
+
         await _repository.InitializeAsync(cancellationToken);
         var sessions = await _repository.GetSessionsForAnalysisAsync(fromUtc, toUtc, cancellationToken);
         return AnalyzeSessions(sessions, fromUtc, toUtc);

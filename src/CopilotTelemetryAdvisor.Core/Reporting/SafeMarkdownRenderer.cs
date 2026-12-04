@@ -16,7 +16,11 @@ public static partial class SafeMarkdownRenderer
         if (string.IsNullOrWhiteSpace(markdown))
             return string.Empty;
 
-        var normalized = markdown.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
+        var normalized = markdown
+            .Replace("\r\n", "\n", StringComparison.Ordinal)
+            .Replace('\r', '\n')
+            .Replace("\u0001", string.Empty, StringComparison.Ordinal)
+            .Replace("\u0002", string.Empty, StringComparison.Ordinal);
         var lines = normalized.Split('\n');
         var sb = new StringBuilder(normalized.Length + 256);
 
@@ -185,7 +189,19 @@ public static partial class SafeMarkdownRenderer
             if (itemOrdered != ordered)
                 break;
 
-            sb.Append("<li>").Append(RenderInline(itemText, allowExternalLinks));
+            if (!ordered && itemText.Length >= 4 && itemText[0] == '[' && itemText[2] == ']' && itemText[3] == ' ' &&
+                itemText[1] is ' ' or 'x' or 'X')
+            {
+                bool isChecked = itemText[1] is 'x' or 'X';
+                var checkSpan = isChecked
+                    ? "<span class=\"md-check md-check-on\">&#9745;</span> "
+                    : "<span class=\"md-check md-check-off\">&#9744;</span> ";
+                sb.Append("<li class=\"md-task-item\">").Append(checkSpan).Append(RenderInline(itemText[4..].TrimStart(), allowExternalLinks));
+            }
+            else
+            {
+                sb.Append("<li>").Append(RenderInline(itemText, allowExternalLinks));
+            }
             i++;
 
             // Collect indented continuation lines (including nested lists or fenced code inside list item)
@@ -259,14 +275,15 @@ public static partial class SafeMarkdownRenderer
         {
             for (int idx = 0; idx < codeLines.Count; idx++)
             {
+                if (idx > 0) sb.Append('\n');
                 var rawLine = codeLines[idx];
                 var encoded = WebUtility.HtmlEncode(rawLine);
                 if (rawLine.StartsWith('+') && !rawLine.StartsWith("+++", StringComparison.Ordinal))
-                    sb.Append("<span class=\"diff-add\">").Append(encoded).Append("</span>\n");
+                    sb.Append("<span class=\"diff-add\">").Append(encoded).Append("</span>");
                 else if (rawLine.StartsWith('-') && !rawLine.StartsWith("---", StringComparison.Ordinal))
-                    sb.Append("<span class=\"diff-del\">").Append(encoded).Append("</span>\n");
+                    sb.Append("<span class=\"diff-del\">").Append(encoded).Append("</span>");
                 else
-                    sb.Append(encoded).Append('\n');
+                    sb.Append(encoded);
             }
         }
         else
@@ -317,17 +334,11 @@ public static partial class SafeMarkdownRenderer
         if (string.IsNullOrEmpty(text))
             return string.Empty;
 
-        // First tokenize inline code spans so their contents are never interpreted as emphasis/links
-        var sb = new StringBuilder(text.Length + 32);
+        // Protect inline code spans with null-delimited placeholders first so neither link nor
+        // emphasis regexes corrupt code content, while still allowing links whose labels contain code (e.g. [`foo`](https://...)).
+        var codeTokens = new List<string>();
+        var tokenized = new StringBuilder(text.Length + 16);
         int i = 0;
-        var plainBuf = new StringBuilder();
-
-        void FlushPlain()
-        {
-            if (plainBuf.Length == 0) return;
-            sb.Append(RenderFormattedPlain(plainBuf.ToString(), allowExternalLinks));
-            plainBuf.Clear();
-        }
 
         while (i < text.Length)
         {
@@ -339,20 +350,30 @@ public static partial class SafeMarkdownRenderer
                 int closeIdx = text.IndexOf(delim, i + ticks, StringComparison.Ordinal);
                 if (closeIdx > i + ticks)
                 {
-                    FlushPlain();
                     var codeInner = text[(i + ticks)..closeIdx].Trim();
-                    sb.Append("<code>").Append(WebUtility.HtmlEncode(codeInner)).Append("</code>");
+                    int idx = codeTokens.Count;
+                    codeTokens.Add($"<code>{WebUtility.HtmlEncode(codeInner)}</code>");
+                    tokenized.Append('\u0001').Append('C').Append(idx).Append('\u0002');
                     i = closeIdx + ticks;
                     continue;
                 }
             }
 
-            plainBuf.Append(text[i]);
+            tokenized.Append(text[i]);
             i++;
         }
 
-        FlushPlain();
-        return sb.ToString();
+        var rendered = RenderFormattedPlain(tokenized.ToString(), allowExternalLinks);
+
+        if (codeTokens.Count > 0)
+        {
+            for (int c = 0; c < codeTokens.Count; c++)
+            {
+                rendered = rendered.Replace($"\u0001C{c}\u0002", codeTokens[c], StringComparison.Ordinal);
+            }
+        }
+
+        return rendered;
     }
 
     private static string RenderFormattedPlain(string plain, bool allowExternalLinks)
@@ -360,7 +381,9 @@ public static partial class SafeMarkdownRenderer
         // Encode all raw HTML first so NO user-supplied tags can ever survive.
         var encoded = WebUtility.HtmlEncode(plain);
 
-        // Safe links: [label](url) -> allow only http:// or https:// when allowExternalLinks is true
+        // Extract safe links into placeholders BEFORE applying emphasis regexes so underscores/asterisks
+        // inside href URLs (e.g. https://example.com/my_repo_name) are never mangled into <em> tags.
+        var linkTokens = new List<string>();
         encoded = MarkdownLinkRegex().Replace(encoded, match =>
         {
             var label = match.Groups[1].Value;
@@ -368,13 +391,31 @@ public static partial class SafeMarkdownRenderer
             if (allowExternalLinks && IsSafeHttpUrl(rawUrl))
             {
                 var safeHref = WebUtility.HtmlEncode(rawUrl);
-                return $"<a href=\"{safeHref}\" target=\"_blank\" rel=\"noopener noreferrer\">{label}</a>";
+                var formattedLabel = ApplyEmphasis(label);
+                int idx = linkTokens.Count;
+                linkTokens.Add($"<a href=\"{safeHref}\" target=\"_blank\" rel=\"noopener noreferrer\">{formattedLabel}</a>");
+                return $"\u0001L{idx}\u0002";
             }
 
             // Unsafe or disallowed scheme: render label text only (no executable href)
             return label;
         });
 
+        encoded = ApplyEmphasis(encoded);
+
+        if (linkTokens.Count > 0)
+        {
+            for (int l = 0; l < linkTokens.Count; l++)
+            {
+                encoded = encoded.Replace($"\u0001L{l}\u0002", linkTokens[l], StringComparison.Ordinal);
+            }
+        }
+
+        return encoded;
+    }
+
+    private static string ApplyEmphasis(string encoded)
+    {
         // Bold (**text**)
         encoded = BoldRegex().Replace(encoded, "<strong>$1</strong>");
         // Strikethrough (~~text~~)
@@ -382,7 +423,6 @@ public static partial class SafeMarkdownRenderer
         // Italic (*text* or _text_)
         encoded = ItalicStarRegex().Replace(encoded, "<em>$1</em>");
         encoded = ItalicUnderscoreRegex().Replace(encoded, "$1<em>$2</em>$3");
-
         return encoded;
     }
 
@@ -449,7 +489,15 @@ public static partial class SafeMarkdownRenderer
             return false;
 
         level = hashes;
-        text = trimmed[(hashes + 1)..].Trim().TrimEnd('#').TrimEnd();
+        var content = trimmed[(hashes + 1)..].Trim();
+        // CommonMark: only strip an optional closing '#' sequence if preceded by whitespace (keeps headings like "## C#" intact)
+        var withoutTrailingHashes = content.TrimEnd('#');
+        if (withoutTrailingHashes.Length < content.Length &&
+            (withoutTrailingHashes.Length == 0 || char.IsWhiteSpace(withoutTrailingHashes[^1])))
+        {
+            content = withoutTrailingHashes.TrimEnd();
+        }
+        text = content;
         return true;
     }
 

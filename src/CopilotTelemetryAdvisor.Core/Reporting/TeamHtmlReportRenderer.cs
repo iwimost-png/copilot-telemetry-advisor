@@ -460,6 +460,10 @@ public static class TeamHtmlReportRenderer
         .md-body p { margin: 8px 0; }
         .md-body ul, .md-body ol { margin: 8px 0; padding-left: 22px; }
         .md-body li { margin: 4px 0; }
+        .md-body li.md-task-item { list-style: none; margin-left: -18px; }
+        .md-body .md-check { display: inline-block; margin-right: 4px; font-size: 1.05em; }
+        .md-body .md-check-on { color: var(--good); }
+        .md-body .md-check-off { color: var(--muted); }
         .md-body blockquote {
           margin: 10px 0; padding: 8px 14px; border-left: 3px solid #94a3b8;
           background: #f8fafc; color: #334155; border-radius: 0 6px 6px 0;
@@ -469,8 +473,8 @@ public static class TeamHtmlReportRenderer
           overflow-x: auto; font-size: 0.83rem; line-height: 1.45;
         }
         .md-body pre.md-code code { background: transparent; padding: 0; color: inherit; }
-        .md-body .diff-add { display: block; background: rgba(16, 185, 129, 0.22); color: #a7f3d0; }
-        .md-body .diff-del { display: block; background: rgba(239, 68, 68, 0.22); color: #fecaca; }
+        .md-body .diff-add { display: inline-block; min-width: 100%; background: rgba(16, 185, 129, 0.22); color: #a7f3d0; }
+        .md-body .diff-del { display: inline-block; min-width: 100%; background: rgba(239, 68, 68, 0.22); color: #fecaca; }
         .md-table-wrap { overflow-x: auto; margin: 10px 0; }
         .report-footer { text-align: center; color: var(--muted); font-size: 0.8rem; margin-top: 32px; padding-top: 16px; border-top: 1px solid var(--border); }
         @media print {
@@ -490,6 +494,16 @@ public static class TeamHtmlReportRenderer
             return Number(n || 0).toLocaleString("en-US");
           }
 
+          function lookupModelTokens(map, modelName) {
+            if (!map) return 0;
+            if (Object.prototype.hasOwnProperty.call(map, modelName)) return Number(map[modelName] || 0);
+            const target = String(modelName || "").toLowerCase();
+            for (const [k, v] of Object.entries(map)) {
+              if (k.toLowerCase() === target) return Number(v || 0);
+            }
+            return 0;
+          }
+
           // 1. Daily token trend (stacked bar by model) + weighted cache hit rate line
           const dailyCanvas = document.getElementById("dailyTrendChart");
           if (dailyCanvas && d.daily && d.daily.length > 0) {
@@ -498,18 +512,19 @@ public static class TeamHtmlReportRenderer
             const datasets = modelNames.map((name, idx) => ({
               type: "bar",
               label: name,
-              data: d.daily.map(day => (day.modelInputTokens && day.modelInputTokens[name]) || 0),
+              data: d.daily.map(day => lookupModelTokens(day.modelInputTokens, name)),
               backgroundColor: PALETTE[idx % PALETTE.length],
               stack: "tokens",
+              maxBarThickness: 56,
               yAxisID: "y"
             }));
 
-            const trackedSet = new Set(modelNames);
+            const trackedLower = new Set(modelNames.map(n => n.toLowerCase()));
             const otherData = d.daily.map(day => {
               let sum = 0;
               if (day.modelInputTokens) {
                 for (const [k, v] of Object.entries(day.modelInputTokens)) {
-                  if (!trackedSet.has(k)) sum += Number(v || 0);
+                  if (!trackedLower.has(k.toLowerCase())) sum += Number(v || 0);
                 }
               }
               return sum;
@@ -521,6 +536,7 @@ public static class TeamHtmlReportRenderer
                 data: otherData,
                 backgroundColor: "#94a3b8",
                 stack: "tokens",
+                maxBarThickness: 56,
                 yAxisID: "y"
               });
             }
@@ -533,7 +549,8 @@ public static class TeamHtmlReportRenderer
               backgroundColor: "#059669",
               borderWidth: 2.5,
               tension: 0.25,
-              pointRadius: 4,
+              pointRadius: 5,
+              pointHoverRadius: 7,
               yAxisID: "y1"
             });
 
@@ -609,7 +626,8 @@ public static class TeamHtmlReportRenderer
                   backgroundColor: d.models.map(m =>
                     m.weightedCacheHitRatePct >= 60 ? "#059669" :
                     m.weightedCacheHitRatePct >= 40 ? "#d97706" : "#dc2626"),
-                  borderRadius: 6
+                  borderRadius: 6,
+                  maxBarThickness: 34
                 }]
               },
               options: {
@@ -638,6 +656,11 @@ public static class TeamHtmlReportRenderer
           const toolCanvas = document.getElementById("toolUsageChart");
           if (toolCanvas && d.tools && d.tools.length > 0) {
             const topTools = d.tools.slice(0, 12);
+            const toolBox = toolCanvas.parentElement;
+            if (toolBox) {
+              const targetH = Math.max(180, Math.min(380, topTools.length * 44 + 70));
+              toolBox.style.height = `${targetH}px`;
+            }
             new Chart(toolCanvas, {
               type: "bar",
               data: {
@@ -647,13 +670,15 @@ public static class TeamHtmlReportRenderer
                     label: "成功",
                     data: topTools.map(t => Math.max(0, t.totalCalls - t.errorCount)),
                     backgroundColor: "#2563eb",
-                    stack: "calls"
+                    stack: "calls",
+                    maxBarThickness: 32
                   },
                   {
                     label: "エラー",
                     data: topTools.map(t => t.errorCount),
                     backgroundColor: "#dc2626",
-                    stack: "calls"
+                    stack: "calls",
+                    maxBarThickness: 32
                   }
                 ]
               },
@@ -674,7 +699,7 @@ public static class TeamHtmlReportRenderer
                   }
                 },
                 scales: {
-                  x: { stacked: true, title: { display: true, text: "呼び出し回数" } },
+                  x: { stacked: true, ticks: { precision: 0 }, title: { display: true, text: "呼び出し回数" } },
                   y: { stacked: true }
                 }
               }

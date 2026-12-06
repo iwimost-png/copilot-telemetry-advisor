@@ -1,0 +1,1262 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>利用者（クライアント）導入・設定手順書 | Copilot Telemetry Advisor</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --c-bg: #ffffff;
+    --c-primary: #8bd0dd;
+    --c-dial-primary: #71c6d6;
+    --c-pagetheme-sub: #e383a8;
+    --c-sanrio-plus: #e83767;
+    --c-sanrio-plus-a: #ec7996;
+
+    --c-primary-c: #f0f9fa;
+    --c-primary-b: #e2f2f7;
+    --c-primary-a: #b5e5ef;
+    --c-surface-pink: #fdf5fa;
+    --c-surface-pink-border: #f5c6da;
+    --c-surface-gray-light: #f7f7f7;
+    --c-surface-gray: #dddddd;
+
+    --c-text-main: #777777;
+
+    --cat-cyan: #8bd0dd;
+    --cat-pink: #e383a8;
+    --cat-purple: #cda1dc;
+    --cat-yellow: #f2d36b;
+    --cat-green: #91dea9;
+    --cat-coral: #f08080;
+
+    --shadow-1: 0 2px 6px rgba(0, 0, 0, 0.06);
+    --shadow-2: 0 4px 12px rgba(0, 0, 0, 0.10);
+    --radius-card: 20px;
+    --radius-card-lg: 24px;
+    --radius-pill: 80px;
+    --radius-mega-pill: 145px;
+    --radius-outline-pill: 55px;
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
+
+  html {
+    scroll-behavior: smooth;
+  }
+
+  body {
+    font-family: "Noto Sans JP", sans-serif;
+    font-size: 15px;
+    font-weight: 400;
+    line-height: 1.8;
+    letter-spacing: 0.125em;
+    color: var(--c-text-main);
+    background: var(--c-bg);
+    font-feature-settings: normal;
+    overflow-wrap: break-word;
+    word-break: normal;
+  }
+
+  /* Full-width Top Pastel Hero */
+  .hero {
+    width: 100%;
+    background: linear-gradient(135deg, var(--c-surface-pink) 0%, var(--c-primary-c) 60%, var(--c-primary-b) 100%);
+    border-bottom: 3px solid var(--c-surface-pink-border);
+    padding: 36px 24px 40px;
+  }
+
+  .hero-inner {
+    max-width: 1200px;
+    margin: 0 auto;
+    background: var(--c-bg);
+    border: 1px solid var(--c-surface-pink-border);
+    border-radius: var(--radius-card-lg);
+    padding: 28px 32px;
+    box-shadow: var(--shadow-1);
+  }
+
+  .top-nav {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 16px;
+    margin-bottom: 20px;
+  }
+
+  .role-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    background: var(--c-surface-pink);
+    border: 1px solid var(--c-pagetheme-sub);
+    color: var(--c-pagetheme-sub);
+    padding: 8px 18px;
+    border-radius: var(--radius-pill);
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 1.2;
+    letter-spacing: normal;
+  }
+
+  .nav-links {
+    display: flex;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+
+  .nav-links a {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 44px;
+    padding: 8px 20px;
+    text-decoration: none;
+    font-size: 13px;
+    font-weight: 700;
+    line-height: 1.2;
+    letter-spacing: normal;
+    border-radius: var(--radius-outline-pill);
+    background: var(--c-bg);
+    color: var(--c-dial-primary);
+    border: 1px solid var(--c-primary);
+    box-shadow: var(--shadow-1);
+    transition: transform .15s, background .15s;
+  }
+
+  .nav-links a:hover {
+    background: var(--c-primary-c);
+    transform: translateY(-1px);
+  }
+
+  .nav-links a.active {
+    border-radius: var(--radius-pill);
+    background: var(--c-pagetheme-sub);
+    color: #ffffff;
+    border-color: var(--c-pagetheme-sub);
+  }
+
+  .hero-en {
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1.2;
+    letter-spacing: normal;
+    color: var(--c-pagetheme-sub);
+    margin-bottom: 6px;
+  }
+
+  .hero h1 {
+    font-size: 24px;
+    font-weight: 700;
+    line-height: 1.28;
+    letter-spacing: 0.083em;
+    color: var(--c-text-main);
+    margin-bottom: 12px;
+  }
+
+  .hero p {
+    max-width: 860px;
+    margin-bottom: 16px;
+  }
+
+  .meta-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .meta-pill {
+    display: inline-flex;
+    align-items: center;
+    background: var(--c-surface-gray-light);
+    border: 1px solid var(--c-surface-gray);
+    color: var(--c-text-main);
+    padding: 5px 14px;
+    border-radius: var(--radius-pill);
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 1.2;
+    letter-spacing: normal;
+  }
+
+  /* Layout */
+  .layout {
+    max-width: 1200px;
+    margin: 40px auto 64px;
+    padding: 0 24px;
+    display: grid;
+    grid-template-columns: 264px minmax(0, 1fr);
+    gap: 24px;
+    align-items: start;
+  }
+
+  /* TOC */
+  .toc {
+    position: sticky;
+    top: 24px;
+    background: var(--c-bg);
+    border: 1px solid var(--c-surface-gray);
+    border-radius: var(--radius-card);
+    padding: 20px 16px;
+    box-shadow: var(--shadow-1);
+  }
+
+  .toc h2 {
+    font-size: 14px;
+    font-weight: 700;
+    line-height: 1.2;
+    letter-spacing: 0.083em;
+    color: var(--c-pagetheme-sub);
+    margin-bottom: 12px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--c-surface-gray);
+  }
+
+  .toc ol {
+    list-style: none;
+  }
+
+  .toc li {
+    margin: 4px 0;
+  }
+
+  .toc a {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 44px;
+    padding: 6px 12px;
+    border-radius: var(--radius-pill);
+    text-decoration: none;
+    color: var(--c-text-main);
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 1.3;
+    letter-spacing: normal;
+    transition: background .15s;
+  }
+
+  .toc a:hover {
+    background: var(--c-surface-pink);
+    color: var(--c-pagetheme-sub);
+  }
+
+  .dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+
+  .toc-note {
+    margin-top: 16px;
+    padding: 12px 14px;
+    background: var(--c-surface-pink);
+    border-radius: 16px;
+    font-size: 12px;
+    line-height: 1.5;
+    letter-spacing: normal;
+  }
+
+  /* Category Cards */
+  main {
+    display: flex;
+    flex-direction: column;
+    gap: 40px;
+  }
+
+  section.card {
+    --theme: var(--cat-pink);
+    --theme-soft: var(--c-surface-pink);
+    --theme-border: var(--c-surface-pink-border);
+    --theme-label: var(--c-pagetheme-sub);
+    --theme-badge-fg: #ffffff;
+
+    background: var(--c-bg);
+    border: 1px solid var(--c-surface-gray);
+    border-top: 6px solid var(--theme);
+    border-radius: var(--radius-card);
+    padding: 28px;
+    box-shadow: var(--shadow-1);
+  }
+
+  section.card[data-theme="pink"] {
+    --theme: var(--cat-pink);
+    --theme-soft: #fdf5fa;
+    --theme-border: #f5c6da;
+    --theme-label: #e383a8;
+    --theme-badge-fg: #ffffff;
+  }
+
+  section.card[data-theme="cyan"] {
+    --theme: var(--cat-cyan);
+    --theme-soft: #f0f9fa;
+    --theme-border: #b5e5ef;
+    --theme-label: #71c6d6;
+    --theme-badge-fg: #ffffff;
+  }
+
+  section.card[data-theme="green"] {
+    --theme: var(--cat-green);
+    --theme-soft: #f3fcf6;
+    --theme-border: #bfeccf;
+    --theme-label: #5cb57a;
+    --theme-badge-fg: #ffffff;
+  }
+
+  section.card[data-theme="purple"] {
+    --theme: var(--cat-purple);
+    --theme-soft: #faf5fc;
+    --theme-border: #e6cef0;
+    --theme-label: #b07cc4;
+    --theme-badge-fg: #ffffff;
+  }
+
+  section.card[data-theme="yellow"] {
+    --theme: var(--cat-yellow);
+    --theme-soft: #fefcf2;
+    --theme-border: #f5e29e;
+    --theme-label: #777777;
+    --theme-badge-fg: #777777;
+  }
+
+  section.card[data-theme="coral"] {
+    --theme: var(--cat-coral);
+    --theme-soft: #fdf5fa;
+    --theme-border: #f6bebe;
+    --theme-label: #e67272;
+    --theme-badge-fg: #ffffff;
+  }
+
+  .sec-head {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    margin-bottom: 24px;
+    padding-bottom: 16px;
+    border-bottom: 2px solid var(--theme-soft);
+  }
+
+  .step-num {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 46px;
+    height: 46px;
+    padding: 0 14px;
+    border-radius: var(--radius-pill);
+    background: var(--theme);
+    color: var(--theme-badge-fg);
+    font-weight: 700;
+    font-size: 16px;
+    line-height: 1.2;
+    letter-spacing: normal;
+    flex-shrink: 0;
+  }
+
+  .sec-title-group {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .sub-en {
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1.2;
+    letter-spacing: normal;
+    color: var(--theme-label);
+    text-transform: uppercase;
+  }
+
+  .sec-head h2 {
+    font-size: 22.5px;
+    font-weight: 700;
+    line-height: 1.2;
+    letter-spacing: 0.083em;
+    color: var(--c-text-main);
+  }
+
+  h3 {
+    font-size: 17.55px;
+    font-weight: 700;
+    line-height: 1.2;
+    letter-spacing: 0.107em;
+    color: var(--c-text-main);
+    margin: 24px 0 12px;
+    padding-left: 12px;
+    border-left: 4px solid var(--theme);
+  }
+
+  p {
+    margin-bottom: 16px;
+  }
+
+  ul, ol.steps {
+    margin: 8px 0 16px 24px;
+  }
+
+  li {
+    margin: 8px 0;
+  }
+
+  code {
+    font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+    background: var(--theme-soft);
+    border: 1px solid var(--theme-border);
+    color: var(--c-text-main);
+    padding: 2px 8px;
+    border-radius: 10px;
+    font-size: 13px;
+    letter-spacing: normal;
+  }
+
+  kbd {
+    display: inline-block;
+    padding: 2px 9px;
+    font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: normal;
+    background: var(--c-bg);
+    border: 1px solid var(--c-surface-gray);
+    border-bottom-width: 2px;
+    border-radius: 10px;
+    color: var(--c-text-main);
+  }
+
+  a {
+    color: var(--c-pagetheme-sub);
+    font-weight: 700;
+  }
+
+  /* Code Blocks (Pastel Sanrio Surface) */
+  .code-wrap {
+    margin: 16px 0 24px;
+    border-radius: var(--radius-card);
+    overflow: hidden;
+    border: 1px solid var(--theme-border);
+    background: var(--c-surface-gray-light);
+    box-shadow: var(--shadow-1);
+  }
+
+  .code-bar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 10px 18px;
+    background: var(--theme-soft);
+    border-bottom: 1px solid var(--theme-border);
+    color: var(--c-text-main);
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 1.2;
+    letter-spacing: normal;
+    gap: 12px;
+  }
+
+  .copy-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 36px;
+    padding: 6px 16px;
+    background: var(--c-bg);
+    color: var(--c-pagetheme-sub);
+    border: 1px solid var(--c-pagetheme-sub);
+    border-radius: var(--radius-outline-pill);
+    font-family: "Noto Sans JP", sans-serif;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: normal;
+    cursor: pointer;
+    box-shadow: var(--shadow-1);
+    flex-shrink: 0;
+  }
+
+  .copy-btn:hover {
+    background: var(--c-pagetheme-sub);
+    color: #ffffff;
+  }
+
+  .code-wrap pre {
+    padding: 16px 20px;
+    overflow-x: auto;
+    color: var(--c-text-main);
+    font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+    font-size: 13px;
+    line-height: 1.6;
+    letter-spacing: normal;
+  }
+
+  .code-wrap pre code {
+    background: none;
+    border: none;
+    color: inherit;
+    padding: 0;
+    font-size: inherit;
+  }
+
+  /* Tables */
+  .table-wrap {
+    overflow-x: auto;
+    border: 1px solid var(--c-surface-gray);
+    border-radius: var(--radius-card);
+    margin: 16px 0 24px;
+    box-shadow: var(--shadow-1);
+  }
+
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 14px;
+    line-height: 1.6;
+    letter-spacing: 0.04em;
+  }
+
+  th, td {
+    border-bottom: 1px solid var(--c-surface-gray);
+    border-right: 1px solid var(--c-surface-gray);
+    padding: 12px 14px;
+    text-align: left;
+    vertical-align: top;
+  }
+
+  th:last-child, td:last-child { border-right: none; }
+  tr:last-child td { border-bottom: none; }
+
+  th {
+    background: var(--theme-soft);
+    font-weight: 700;
+    color: var(--c-text-main);
+  }
+
+  tr:nth-child(even) td {
+    background: var(--c-surface-gray-light);
+  }
+
+  /* Diagrams & Captures */
+  .diagram-box {
+    background: var(--c-bg);
+    border: 1px solid var(--theme-border);
+    border-radius: var(--radius-card);
+    padding: 18px;
+    margin: 16px 0 24px;
+    overflow-x: auto;
+    box-shadow: var(--shadow-1);
+  }
+
+  .diagram-box svg {
+    display: block;
+    margin: 0 auto;
+    max-width: 100%;
+    height: auto;
+    font-family: "Noto Sans JP", sans-serif;
+    letter-spacing: normal;
+  }
+
+  .diagram-caption {
+    text-align: center;
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 1.3;
+    letter-spacing: normal;
+    color: var(--c-text-main);
+    margin-top: 12px;
+  }
+
+  figure.capture {
+    margin: 18px 0 24px;
+    border: 1px solid var(--theme-border);
+    border-radius: var(--radius-card);
+    overflow: hidden;
+    background: var(--c-bg);
+    box-shadow: var(--shadow-1);
+  }
+
+  figure.capture img {
+    display: block;
+    width: 100%;
+    height: auto;
+    cursor: zoom-in;
+  }
+
+  figure.capture figcaption {
+    background: var(--theme-soft);
+    color: var(--c-text-main);
+    padding: 12px 18px;
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 1.4;
+    letter-spacing: normal;
+    border-top: 1px solid var(--theme-border);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .zoom-hint {
+    display: inline-flex;
+    align-items: center;
+    padding: 5px 14px;
+    background: var(--c-bg);
+    color: var(--theme-label);
+    border: 1px solid var(--theme);
+    border-radius: var(--radius-outline-pill);
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1.2;
+    letter-spacing: normal;
+    box-shadow: var(--shadow-1);
+    white-space: nowrap;
+  }
+
+  /* Checklist & FAQ */
+  .checklist {
+    list-style: none;
+    margin: 12px 0 20px;
+    display: grid;
+    gap: 10px;
+  }
+
+  .checklist li {
+    background: var(--theme-soft);
+    border: 1px solid var(--theme-border);
+    border-radius: 16px;
+    padding: 12px 16px;
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    margin: 0;
+  }
+
+  .checklist input[type="checkbox"] {
+    margin-top: 5px;
+    width: 18px;
+    height: 18px;
+    accent-color: var(--c-pagetheme-sub);
+    flex-shrink: 0;
+  }
+
+  details.faq {
+    border: 1px solid var(--theme-border);
+    border-radius: var(--radius-card);
+    padding: 14px 18px;
+    margin: 12px 0;
+    background: var(--theme-soft);
+    box-shadow: var(--shadow-1);
+  }
+
+  details.faq summary {
+    font-weight: 700;
+    cursor: pointer;
+    color: var(--c-text-main);
+    line-height: 1.4;
+    letter-spacing: 0.05em;
+  }
+
+  details.faq p {
+    margin: 12px 0 0;
+    font-size: 14px;
+    color: var(--c-text-main);
+  }
+
+  /* Mega Pill CTA */
+  .cta-banner {
+    background: var(--c-primary-c);
+    border: 1px solid var(--c-primary-a);
+    border-radius: var(--radius-card-lg);
+    padding: 28px;
+    text-align: center;
+    box-shadow: var(--shadow-1);
+  }
+
+  .cta-banner p {
+    margin-bottom: 18px;
+    font-weight: 500;
+  }
+
+  .mega-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 52px;
+    padding: 14px 36px;
+    border-radius: var(--radius-mega-pill);
+    background: var(--c-primary);
+    color: #ffffff;
+    text-decoration: none;
+    font-size: 16px;
+    font-weight: 700;
+    line-height: 1.2;
+    letter-spacing: 0.08em;
+    box-shadow: var(--shadow-1);
+    transition: transform .15s, background .15s;
+  }
+
+  .mega-pill:hover {
+    background: var(--c-dial-primary);
+    transform: translateY(-1px);
+  }
+
+  /* Lightbox */
+  .lightbox {
+    display: none;
+    position: fixed;
+    inset: 0;
+    background: rgba(253, 245, 250, 0.92);
+    z-index: 9999;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+    cursor: zoom-out;
+  }
+
+  .lightbox.open {
+    display: flex;
+  }
+
+  .lightbox-frame {
+    background: var(--c-bg);
+    border: 2px solid var(--c-pagetheme-sub);
+    border-radius: var(--radius-card-lg);
+    padding: 12px;
+    box-shadow: var(--shadow-2);
+    max-width: 94vw;
+    max-height: 90vh;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 10px;
+  }
+
+  .lightbox img {
+    max-width: 90vw;
+    max-height: 80vh;
+    border-radius: 14px;
+    display: block;
+  }
+
+  .lightbox-close {
+    background: var(--c-pagetheme-sub);
+    color: #ffffff;
+    border: none;
+    border-radius: var(--radius-pill);
+    padding: 8px 20px;
+    font-family: "Noto Sans JP", sans-serif;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: normal;
+    cursor: pointer;
+  }
+
+  /* Fixed Page Top Button */
+  .page-top {
+    position: fixed;
+    right: 24px;
+    bottom: 24px;
+    width: 56px;
+    height: 56px;
+    border-radius: 300px;
+    background: var(--c-primary);
+    color: var(--c-text-main);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    text-decoration: none;
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 1.1;
+    letter-spacing: normal;
+    box-shadow: var(--shadow-2);
+    z-index: 500;
+  }
+
+  .page-top:hover {
+    background: var(--c-primary-a);
+  }
+
+  /* Full-width Footer */
+  footer {
+    width: 100%;
+    background: var(--c-surface-pink);
+    border-top: 2px solid var(--c-surface-pink-border);
+    padding: 24px;
+  }
+
+  .footer-inner {
+    max-width: 1200px;
+    margin: 0 auto;
+    font-size: 12px;
+    line-height: 1.5;
+    letter-spacing: normal;
+    display: flex;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+
+  @media (max-width: 1023px) {
+    .layout { grid-template-columns: 1fr; }
+    .toc { position: static; }
+  }
+
+  @media (max-width: 767px) {
+    .hero-inner { padding: 20px; }
+    .hero h1 { font-size: 21px; }
+    .sec-head h2 { font-size: 20.5px; }
+    body { font-size: 14px; }
+    .nav-links { width: 100%; }
+    .nav-links a { width: 100%; }
+    .mega-pill { width: 100%; }
+  }
+
+  @media print {
+    .toc, .copy-btn, .zoom-hint, .nav-links, .page-top, .cta-banner { display: none !important; }
+    .layout { display: block; max-width: 100%; padding: 0; }
+    section.card { box-shadow: none; break-inside: avoid; margin-bottom: 20px; }
+  }
+</style>
+</head>
+<body id="top">
+
+<header class="hero">
+  <div class="hero-inner">
+    <div class="top-nav">
+      <span class="role-badge">&#128187; 利用者（開発者クライアント端末側）ガイド</span>
+      <nav class="nav-links">
+        <a href="admin-server-guide.html">管理者（サーバ）手順書</a>
+        <a href="client-user-guide.html" class="active">利用者（クライアント）手順書</a>
+        <a href="../examples/README.md">サンプル出力集</a>
+      </nav>
+    </div>
+    <div class="hero-en">CLIENT SETUP GUIDE</div>
+    <h1>GitHub Copilot 利用分析・AI改善提案プラットフォーム<br>利用者（クライアント）導入・設定手順書</h1>
+    <p>普段お使いの VS Code（GitHub Copilot Chat）および Copilot CLI から、個人を識別せずにテレメトリを収集サーバへ送信するための初期設定手順です。インストール作業や管理者権限は一切不要で、約 3 分で完了します。</p>
+    <div class="meta-pills">
+      <span class="meta-pill">所要時間: 約 3 分</span>
+      <span class="meta-pill">PC 管理者権限: 不要</span>
+      <span class="meta-pill">個人識別: OFF（captureIdentity: false）</span>
+      <span class="meta-pill">機密トークン: 収集サーバ側で自動 [REDACTED]</span>
+    </div>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="toc">
+    <h2>もくじ / CONTENTS</h2>
+    <ol>
+      <li><a href="#privacy"><span class="dot" style="background:var(--cat-pink);"></span>0. 仕組みとプライバシー保護</a></li>
+      <li><a href="#flow"><span class="dot" style="background:var(--cat-cyan);"></span>1. 設定 3 ステップの全体像</a></li>
+      <li><a href="#vscode"><span class="dot" style="background:var(--cat-green);"></span>2. VS Code の設定手順</a></li>
+      <li><a href="#cli"><span class="dot" style="background:var(--cat-purple);"></span>3. Copilot CLI の設定（任意）</a></li>
+      <li><a href="#verify"><span class="dot" style="background:var(--cat-yellow);"></span>4. 疎通確認と完了チェック</a></li>
+      <li><a href="#benefit"><span class="dot" style="background:var(--cat-coral);"></span>5. チームへの還元・FAQ</a></li>
+    </ol>
+    <div class="toc-note">
+      <strong>&#128161; 使い方のヒント</strong><br>
+      画面キャプチャはクリックで拡大表示できます。設定 JSON はボタンでそのままコピーできます。
+    </div>
+  </aside>
+
+  <main>
+    <!-- 0. Privacy & Mechanism (Goods Pink) -->
+    <section class="card" id="privacy" data-theme="pink">
+      <div class="sec-head">
+        <span class="step-num">0</span>
+        <div class="sec-title-group">
+          <span class="sub-en">Privacy &amp; Security Protection</span>
+          <h2>データの流れとプライバシー・機密保護の仕組み</h2>
+        </div>
+      </div>
+      <p>この仕組みの目的は「個人の監視」ではなく、チーム全体で <strong><code>copilot-instructions.md</code> や <code>SKILL.md</code> の不足・ツール失敗ループ・モデル使い分けのムダを自動的に見つけて改善すること</strong> です。</p>
+
+      <div class="diagram-box">
+        <svg viewBox="0 0 940 230" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="クライアント送信と自動マスキング保護の図解">
+          <defs>
+            <marker id="ca" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#e383a8"/>
+            </marker>
+          </defs>
+
+          <!-- Step A: Developer PC -->
+          <rect x="10" y="18" width="260" height="192" rx="20" fill="#f0f9fa" stroke="#8bd0dd" stroke-width="2"/>
+          <rect x="10" y="18" width="260" height="34" rx="16" fill="#8bd0dd"/>
+          <text x="140" y="39" text-anchor="middle" font-size="12" font-weight="700" fill="#ffffff">あなたの開発 PC（クライアント）</text>
+
+          <rect x="26" y="64" width="228" height="48" rx="14" fill="#ffffff" stroke="#b5e5ef"/>
+          <text x="140" y="84" text-anchor="middle" font-size="11.5" font-weight="700" fill="#777777">VS Code Chat / Copilot CLI</text>
+          <text x="140" y="102" text-anchor="middle" font-size="10.5" fill="#777777">通常どおり Copilot を利用するだけ</text>
+
+          <rect x="26" y="124" width="228" height="72" rx="14" fill="#f3fcf6" stroke="#91dea9"/>
+          <text x="140" y="143" text-anchor="middle" font-size="11" font-weight="700" fill="#777777">&#128737; 送信前の保護</text>
+          <text x="140" y="160" text-anchor="middle" font-size="10.5" font-weight="700" fill="#71c6d6">captureIdentity: false</text>
+          <text x="140" y="176" text-anchor="middle" font-size="10" fill="#777777">OS ユーザー名・アカウント ID は</text>
+          <text x="140" y="190" text-anchor="middle" font-size="10" fill="#777777">テレメトリに付与されません</text>
+
+          <!-- Step B: Collector Sanitizer -->
+          <rect x="320" y="18" width="290" height="192" rx="20" fill="#fdf5fa" stroke="#f08080" stroke-width="2"/>
+          <rect x="320" y="18" width="290" height="34" rx="16" fill="#f08080"/>
+          <text x="465" y="39" text-anchor="middle" font-size="12" font-weight="700" fill="#ffffff">収集サーバ：保存前に自動浄化</text>
+
+          <rect x="336" y="64" width="258" height="72" rx="14" fill="#ffffff" stroke="#f5c6da"/>
+          <text x="465" y="83" text-anchor="middle" font-size="11" font-weight="700" fill="#e383a8">機密パターンを即座に [REDACTED] 化</text>
+          <text x="465" y="101" text-anchor="middle" font-size="10.5" fill="#777777">ghp_* / github_pat_* / sk-* / AKIA*</text>
+          <text x="465" y="117" text-anchor="middle" font-size="10.5" fill="#777777">Bearer / Basic / Password= / 秘密鍵</text>
+          <text x="465" y="131" text-anchor="middle" font-size="9.5" fill="#777777">※ 誤って貼り付けても生文字列は保存されません</text>
+
+          <rect x="336" y="146" width="258" height="48" rx="14" fill="#fefcf2" stroke="#f2d36b"/>
+          <text x="465" y="166" text-anchor="middle" font-size="11" font-weight="700" fill="#777777">肥大化属性を自動削除</text>
+          <text x="465" y="183" text-anchor="middle" font-size="10" fill="#777777">gen_ai.tool.definitions を保存前に除去</text>
+
+          <!-- Step C: Team Improvement -->
+          <rect x="660" y="18" width="270" height="192" rx="20" fill="#fdf5fa" stroke="#e383a8" stroke-width="2"/>
+          <rect x="660" y="18" width="270" height="34" rx="16" fill="#e383a8"/>
+          <text x="795" y="39" text-anchor="middle" font-size="12" font-weight="700" fill="#ffffff">チーム全体への週次フィードバック</text>
+
+          <rect x="676" y="64" width="238" height="58" rx="14" fill="#ffffff" stroke="#f5c6da"/>
+          <text x="795" y="84" text-anchor="middle" font-size="11" font-weight="700" fill="#e383a8">非効率上位 5〜10% のみ分析</text>
+          <text x="795" y="101" text-anchor="middle" font-size="10" fill="#777777">全チャットは AI に渡しません</text>
+          <text x="795" y="115" text-anchor="middle" font-size="10" fill="#777777">90 日経過で自動パージ</text>
+
+          <rect x="676" y="134" width="238" height="60" rx="14" fill="#f3fcf6" stroke="#91dea9"/>
+          <text x="795" y="154" text-anchor="middle" font-size="11" font-weight="700" fill="#777777">改善提案としてチームへ還元</text>
+          <text x="795" y="172" text-anchor="middle" font-size="10" fill="#777777">copilot-instructions.md 差分案</text>
+          <text x="795" y="186" text-anchor="middle" font-size="10" fill="#777777">新規 SKILL.md 候補・モデル活用表</text>
+
+          <!-- Arrows -->
+          <path d="M 270 112 L 316 112" stroke="#e383a8" stroke-width="2.2" marker-end="url(#ca)"/>
+          <path d="M 610 112 L 656 112" stroke="#e383a8" stroke-width="2.2" marker-end="url(#ca)"/>
+        </svg>
+        <div class="diagram-caption">図 1: 個人識別オフ＋保存前自動マスキングによる安全な改善フィードバックの流れ</div>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>区分</th><th>対象データ</th><th>取り扱い</th></tr>
+          </thead>
+          <tbody>
+            <tr><td style="white-space:nowrap;"><strong>送信・分析される</strong></td><td>使用モデル名、入力/出力/キャッシュ読込トークン数、ツール実行結果（成功/エラー）、マスク済みプロンプト/応答本文</td><td>ルールベース集計と上位 5〜10% の改善分析に使用（90 日経過後自動削除）</td></tr>
+            <tr><td style="white-space:nowrap;"><strong>送信されない</strong></td><td>ユーザー名・社員 ID・マシン識別子</td><td><code>captureIdentity: false</code> により無効化</td></tr>
+            <tr><td style="white-space:nowrap;"><strong>保存前に自動マスク</strong></td><td>API キー（<code>ghp_*</code> / <code>sk-*</code> / <code>AKIA*</code>）、<code>Bearer</code> トークン、<code>Password=</code>、秘密鍵</td><td>収集サーバ側で <code>[REDACTED]</code> に即時置換（生データは未保存）</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 1. Setup Flow (Character Cyan) -->
+    <section class="card" id="flow" data-theme="cyan">
+      <div class="sec-head">
+        <span class="step-num">1</span>
+        <div class="sec-title-group">
+          <span class="sub-en">3-Step Overview</span>
+          <h2>セットアップ 3 ステップの全体像と事前確認</h2>
+        </div>
+      </div>
+
+      <div class="diagram-box">
+        <svg viewBox="0 0 900 120" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="利用者設定3ステップ図">
+          <defs>
+            <marker id="ca2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#8bd0dd"/>
+            </marker>
+          </defs>
+          <rect x="12" y="18" width="256" height="84" rx="20" fill="#f0f9fa" stroke="#8bd0dd" stroke-width="2"/>
+          <circle cx="40" cy="46" r="14" fill="#8bd0dd"/>
+          <text x="40" y="51" text-anchor="middle" font-size="13" font-weight="700" fill="#fff">1</text>
+          <text x="64" y="49" font-size="13" font-weight="700" fill="#777777">接続先 URL を確認</text>
+          <text x="28" y="76" font-size="11" fill="#777777">管理者案内の URL（ローカル検証時は</text>
+          <text x="28" y="92" font-size="11" fill="#777777">http://127.0.0.1:4318）を手元に用意</text>
+
+          <rect x="318" y="18" width="264" height="84" rx="20" fill="#fdf5fa" stroke="#e383a8" stroke-width="2"/>
+          <circle cx="346" cy="46" r="14" fill="#e383a8"/>
+          <text x="346" y="51" text-anchor="middle" font-size="13" font-weight="700" fill="#fff">2</text>
+          <text x="370" y="49" font-size="13" font-weight="700" fill="#777777">VS Code settings.json 追記</text>
+          <text x="334" y="76" font-size="11" fill="#777777">User Settings に 5 行貼り付けて保存</text>
+          <text x="334" y="92" font-size="11" fill="#777777">（Copilot CLI 併用時は環境変数も設定）</text>
+
+          <rect x="632" y="18" width="256" height="84" rx="20" fill="#f3fcf6" stroke="#91dea9" stroke-width="2"/>
+          <circle cx="660" cy="46" r="14" fill="#91dea9"/>
+          <text x="660" y="51" text-anchor="middle" font-size="13" font-weight="700" fill="#fff">3</text>
+          <text x="684" y="49" font-size="13" font-weight="700" fill="#777777">リロード＆疎通確認</text>
+          <text x="648" y="76" font-size="11" fill="#777777">VS Code をリロードし、ポート疎通と</text>
+          <text x="648" y="92" font-size="11" fill="#777777">テスト会話 1 回で完了！</text>
+
+          <path d="M 268 60 L 314 60" stroke="#8bd0dd" stroke-width="2.2" marker-end="url(#ca2)"/>
+          <path d="M 582 60 L 628 60" stroke="#8bd0dd" stroke-width="2.2" marker-end="url(#ca2)"/>
+        </svg>
+        <div class="diagram-caption">図 2: 利用者端末セットアップ 3 ステップ</div>
+      </div>
+
+      <h3>管理者から確認する「接続先 URL（<code>otlpEndpoint</code>）」</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>利用パターン</th><th>設定する URL 例</th><th>備考</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>自分の PC 上で収集サービスも動かしている場合（ローカル検証）</td><td><code>http://127.0.0.1:4318</code></td><td>テンプレートの既定値そのまま</td></tr>
+            <tr><td>社内の共通収集サーバへ送る場合（チーム運用）</td><td><code>https://copilot-otel.corp.local</code> 等</td><td>管理者から案内された社内 URL をそのまま貼り付け</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 2. VS Code Settings (Spot Green) -->
+    <section class="card" id="vscode" data-theme="green">
+      <div class="sec-head">
+        <span class="step-num">2</span>
+        <div class="sec-title-group">
+          <span class="sub-en">VS Code Copilot Chat Settings</span>
+          <h2>VS Code（GitHub Copilot Chat）の設定手順</h2>
+        </div>
+      </div>
+
+      <h3>Step 2-1: ユーザー設定（<code>settings.json</code>）を開く</h3>
+      <ol class="steps">
+        <li>VS Code を開き、<kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>P</kbd> を押してコマンドパレットを開きます。</li>
+        <li><code>Open User Settings (JSON)</code> と入力し、<strong>Preferences: Open User Settings (JSON)</strong> を選択します。</li>
+      </ol>
+
+      <figure class="capture">
+        <img src="images/client-01-vscode-command-palette.png" alt="VS Code コマンドパレットから User Settings JSON を開く画面" onclick="openLightbox(this)">
+        <figcaption>
+          <span>キャプチャ 1: コマンドパレット（① <code>Ctrl+Shift+P</code>）から ② <code>Preferences: Open User Settings (JSON)</code> を選択</span>
+          <span class="zoom-hint">&#128269; クリックで拡大</span>
+        </figcaption>
+      </figure>
+
+      <h3>Step 2-2: OTel 設定 5 項目を追記して保存する</h3>
+      <p>開いた <code>settings.json</code> の末尾（最後の <code>}</code> の直前）に以下を追記します。既存の最終行の末尾にカンマ <code>,</code> を忘れずに付けてください。</p>
+
+      <div class="code-wrap">
+        <div class="code-bar"><span>JSON — User settings.json への追記内容（docs/vscode-settings.example.json 準拠）</span><button class="copy-btn" onclick="copyCode(this)">コピー</button></div>
+        <pre><code>  "github.copilot.chat.otel.enabled": true,
+  "github.copilot.chat.otel.exporterType": "otlp-http",
+  "github.copilot.chat.otel.otlpEndpoint": "http://127.0.0.1:4318",
+  "github.copilot.chat.otel.captureContent": true,
+  "github.copilot.chat.otel.captureIdentity": false</code></pre>
+      </div>
+
+      <figure class="capture">
+        <img src="images/client-02-vscode-settings-json.png" alt="VS Code settings.json に OTel 設定を追記した画面" onclick="openLightbox(this)">
+        <figcaption>
+          <span>キャプチャ 2: <code>settings.json</code> 追記完了イメージ（①有効化 ②管理者案内URL ③本文取得ON ④個人識別OFF）</span>
+          <span class="zoom-hint">&#128269; クリックで拡大</span>
+        </figcaption>
+      </figure>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>設定キー</th><th>推奨値</th><th>意味</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>github.copilot.chat.otel.enabled</code></td><td><code>true</code></td><td>Copilot Chat からの OpenTelemetry 送信を有効にします。</td></tr>
+            <tr><td><code>github.copilot.chat.otel.exporterType</code></td><td><code>"otlp-http"</code></td><td>HTTP 経由の OTLP 形式で送信します（プロキシ環境でも扱いやすい標準形式）。</td></tr>
+            <tr><td><code>github.copilot.chat.otel.otlpEndpoint</code></td><td>管理者案内の URL</td><td>送信先エンドポイント（ローカル検証時は <code>http://127.0.0.1:4318</code>）。</td></tr>
+            <tr><td><code>github.copilot.chat.otel.captureContent</code></td><td><code>true</code></td><td>改善提案に必要なチャット本文・ツール引数を送信します（サーバ側で機密マスク実施）。</td></tr>
+            <tr><td><code>github.copilot.chat.otel.captureIdentity</code></td><td><code>false</code></td><td>個人識別情報を付与しない設定です（<strong>必ず <code>false</code> を維持</strong>）。</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>Step 2-3: 設定を反映する（リロード）</h3>
+      <ol class="steps">
+        <li><kbd>Ctrl</kbd> + <kbd>S</kbd> で <code>settings.json</code> を保存します（画面下部に JSON 構文エラーが出ていないことを確認）。</li>
+        <li><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>P</kbd> → <strong>Developer: Reload Window</strong> を実行します（または VS Code を再起動）。</li>
+      </ol>
+    </section>
+
+    <!-- 3. Copilot CLI (Movie Purple) -->
+    <section class="card" id="cli" data-theme="purple">
+      <div class="sec-head">
+        <span class="step-num">3</span>
+        <div class="sec-title-group">
+          <span class="sub-en">Copilot CLI Environment (Optional)</span>
+          <h2>GitHub Copilot CLI を使う場合の設定（任意）</h2>
+        </div>
+      </div>
+      <p>VS Code だけでなくターミナルから Copilot CLI を利用する方は、PowerShell に以下の環境変数を設定します（VS Code のみ利用する場合はこの手順をスキップできます）。</p>
+
+      <h3>A. 現在の PowerShell セッションだけ有効にする場合</h3>
+      <div class="code-wrap">
+        <div class="code-bar"><span>PowerShell — セッション単位の有効化</span><button class="copy-btn" onclick="copyCode(this)">コピー</button></div>
+        <pre><code>$env:COPILOT_OTEL_ENABLED = "true"
+$env:OTEL_EXPORTER_OTLP_ENDPOINT = "http://127.0.0.1:4318"
+$env:OTEL_EXPORTER_OTLP_PROTOCOL = "http/protobuf"
+$env:OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT = "true"
+$env:COPILOT_OTEL_CAPTURE_CONTENT = "true"</code></pre>
+      </div>
+
+      <h3>B. 毎回自動適用したい場合（PowerShell プロファイル <code>$PROFILE</code> へ追記）</h3>
+      <div class="code-wrap">
+        <div class="code-bar"><span>PowerShell — $PROFILE への永続登録</span><button class="copy-btn" onclick="copyCode(this)">コピー</button></div>
+        <pre><code>if (-not (Test-Path $PROFILE)) { New-Item -ItemType File -Path $PROFILE -Force | Out-Null }
+Add-Content -Path $PROFILE -Value @'
+
+# GitHub Copilot CLI OpenTelemetry settings
+$env:COPILOT_OTEL_ENABLED = "true"
+$env:OTEL_EXPORTER_OTLP_ENDPOINT = "http://127.0.0.1:4318"
+$env:OTEL_EXPORTER_OTLP_PROTOCOL = "http/protobuf"
+$env:OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT = "true"
+$env:COPILOT_OTEL_CAPTURE_CONTENT = "true"
+'@</code></pre>
+      </div>
+      <p>※ 社内集約サーバを利用する場合は、<code>OTEL_EXPORTER_OTLP_ENDPOINT</code> を管理者案内の URL へ置き換えてください。</p>
+    </section>
+
+    <!-- 4. Verification (Digital Yellow) -->
+    <section class="card" id="verify" data-theme="yellow">
+      <div class="sec-head">
+        <span class="step-num">4</span>
+        <div class="sec-title-group">
+          <span class="sub-en">Connectivity Check</span>
+          <h2>疎通確認とセットアップ完了チェック</h2>
+        </div>
+      </div>
+      <p>PowerShell から収集サーバへの到達性と OTLP エンドポイント応答を確認します。</p>
+
+      <div class="code-wrap">
+        <div class="code-bar"><span>PowerShell — クライアント端末からの簡易疎通テスト</span><button class="copy-btn" onclick="copyCode(this)">コピー</button></div>
+        <pre><code># 1. TCP ポート疎通確認（社内サーバの場合は 127.0.0.1 をサーバホスト名/IP に変更）
+Test-NetConnection -ComputerName 127.0.0.1 -Port 4318
+
+# 2. OTLP/HTTP エンドポイントへ空ペイロード送信（エラーが出ず partialSuccess が返れば OK）
+Invoke-RestMethod `
+  -Uri "http://127.0.0.1:4318/v1/traces" `
+  -Method Post `
+  -ContentType "application/json" `
+  -Body '{"resourceSpans":[]}'</code></pre>
+      </div>
+
+      <figure class="capture">
+        <img src="images/client-03-copilot-cli-and-verify.png" alt="PowerShell での Copilot CLI 環境変数設定と疎通テスト成功キャプチャ" onclick="openLightbox(this)">
+        <figcaption>
+          <span>キャプチャ 3: Copilot CLI 環境変数設定（①）と <code>TcpTestSucceeded : True</code>（②）および HTTP 200 応答確認（③）</span>
+          <span class="zoom-hint">&#128269; クリックで拡大</span>
+        </figcaption>
+      </figure>
+
+      <h3>完了チェックリスト</h3>
+      <ul class="checklist">
+        <li><input type="checkbox"> <span>VS Code の <strong>User Settings (<code>settings.json</code>)</strong> に 5 項目を追記して保存した</span></li>
+        <li><input type="checkbox"> <span><code>captureIdentity</code> が <strong><code>false</code></strong> になっていることを確認した</span></li>
+        <li><input type="checkbox"> <span><code>Developer: Reload Window</code>（または VS Code 再起動）を実行した</span></li>
+        <li><input type="checkbox"> <span>PowerShell の疎通確認で <code>TcpTestSucceeded : True</code> / <code>partialSuccess</code> を確認した</span></li>
+        <li><input type="checkbox"> <span>VS Code の Copilot Chat で 1 回テスト質問を行い、通常通り回答が返ることを確認した</span></li>
+      </ul>
+    </section>
+
+    <!-- 5. Benefits & FAQ (News Coral) -->
+    <section class="card" id="benefit" data-theme="coral">
+      <div class="sec-head">
+        <span class="step-num">5</span>
+        <div class="sec-title-group">
+          <span class="sub-en">Team Benefits &amp; FAQ</span>
+          <h2>チームに還元されるアウトプット例とよくある質問（FAQ）</h2>
+        </div>
+      </div>
+      <p>蓄積された匿名化データは週次で集計され、以下のように「モデルのキャッシュ効率・コスト傾向」と「そのまま PR に取り込める <code>copilot-instructions.md</code> / <code>SKILL.md</code> 改善差分」としてチームへ還元されます。</p>
+
+      <figure class="capture">
+        <img src="images/admin-05-reports-preview.png" alt="週次サマリーとAI改善提案レポートの出力イメージ" onclick="openLightbox(this)">
+        <figcaption>
+          <span>参考キャプチャ: 収集データから毎週チームへ共有されるサマリー表と改善差分レポートの例</span>
+          <span class="zoom-hint">&#128269; クリックで拡大</span>
+        </figcaption>
+      </figure>
+
+      <h3>よくある質問（FAQ）</h3>
+
+      <details class="faq" open>
+        <summary>Q1. うっかり API キーやパスワードをチャット欄に貼り付けてしまったらどうなりますか？</summary>
+        <p>収集サーバ上の <code>otelcol-contrib</code> がディスク保存前のパイプラインで <code>ghp_*</code>・<code>sk-*</code>・<code>Bearer</code>・<code>Password=</code> 等を自動的に <code>[REDACTED]</code> へ置換します。万一未対応形式の認証情報を貼ってしまった場合は、速やかに管理者へ連絡し該当シークレットのローテーションを行ってください。</p>
+      </details>
+
+      <details class="faq">
+        <summary>Q2. 機密性の高い作業中だけ一時的にテレメトリ送信を止めたい場合は？</summary>
+        <p>VS Code の User <code>settings.json</code> で <code>"github.copilot.chat.otel.enabled": false</code> に変更し、<code>Developer: Reload Window</code> を実行すれば即座に停止できます（設定行を消す必要はありません）。</p>
+      </details>
+
+      <details class="faq">
+        <summary>Q3. 収集サーバが停止中やオフライン（外出先・VPN 未接続）でも Copilot Chat は普通に動きますか？</summary>
+        <p>はい。OpenTelemetry のエクスポートはバックグラウンドの非同期処理で行われるため、収集サーバへ到達できない状態でも VS Code の Copilot Chat やコーディング操作がブロック・遅延することはありません。</p>
+      </details>
+
+      <details class="faq">
+        <summary>Q4. 個人ごとの利用量ランキングや人事評価に使われませんか？</summary>
+        <p><code>captureIdentity: false</code> を必須設定としているため、収集データにユーザー名やアカウント識別子は含まれません。集計はモデル別・ツール別・セッション傾向単位で行われます。</p>
+      </details>
+    </section>
+
+    <div class="cta-banner">
+      <p>実際にどのようなデータや週次レポートが生成されるか、サンプル一式も確認できます。</p>
+      <a href="../examples/README.md" class="mega-pill">サンプルデータ・レポート集を見る &#8594;</a>
+    </div>
+  </main>
+</div>
+
+<a href="#top" class="page-top" aria-label="ページトップへ戻る">TOP</a>
+
+<footer>
+  <div class="footer-inner">
+    <span>Copilot Telemetry Advisor — 利用者（クライアント）導入・設定手順書</span>
+    <span>関連ドキュメント: <a href="admin-server-guide.html">管理者（サーバ）導入・運用手順書</a> ｜ <a href="../examples/README.md">サンプルデータ集</a></span>
+  </div>
+</footer>
+
+<div class="lightbox" id="lightbox" onclick="closeLightbox(event)">
+  <div class="lightbox-frame" onclick="event.stopPropagation()">
+    <button type="button" class="lightbox-close" onclick="document.getElementById('lightbox').classList.remove('open')">&#10005; とじる</button>
+    <img id="lightbox-img" src="" alt="拡大プレビュー">
+  </div>
+</div>
+
+<script>
+function copyCode(btn) {
+  const code = btn.closest('.code-wrap').querySelector('pre code').innerText;
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(code).then(() => showCopied(btn)).catch(() => fallbackCopy(code, btn));
+  } else {
+    fallbackCopy(code, btn);
+  }
+}
+function fallbackCopy(text, btn) {
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  document.body.appendChild(ta);
+  ta.select();
+  document.execCommand('copy');
+  document.body.removeChild(ta);
+  showCopied(btn);
+}
+function showCopied(btn) {
+  const orig = btn.innerText;
+  btn.innerText = 'コピー完了!';
+  setTimeout(() => { btn.innerText = orig; }, 1600);
+}
+function openLightbox(img) {
+  const lb = document.getElementById('lightbox');
+  document.getElementById('lightbox-img').src = img.src;
+  lb.classList.add('open');
+}
+function closeLightbox(e) {
+  if (e.target.id === 'lightbox') document.getElementById('lightbox').classList.remove('open');
+}
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') document.getElementById('lightbox').classList.remove('open');
+});
+</script>
+</body>
+</html>

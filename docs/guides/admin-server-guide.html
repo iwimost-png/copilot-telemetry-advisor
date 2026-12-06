@@ -1,0 +1,1469 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>管理者（サーバ）導入・運用手順書 | Copilot Telemetry Advisor</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --c-bg: #ffffff;
+    --c-primary: #8bd0dd;
+    --c-dial-primary: #71c6d6;
+    --c-pagetheme-sub: #e383a8;
+    --c-sanrio-plus: #e83767;
+    --c-sanrio-plus-a: #ec7996;
+
+    --c-primary-c: #f0f9fa;
+    --c-primary-b: #e2f2f7;
+    --c-primary-a: #b5e5ef;
+    --c-surface-pink: #fdf5fa;
+    --c-surface-pink-border: #f5c6da;
+    --c-surface-gray-light: #f7f7f7;
+    --c-surface-gray: #dddddd;
+
+    --c-text-main: #777777;
+
+    --cat-cyan: #8bd0dd;
+    --cat-pink: #e383a8;
+    --cat-purple: #cda1dc;
+    --cat-yellow: #f2d36b;
+    --cat-green: #91dea9;
+    --cat-coral: #f08080;
+
+    --shadow-1: 0 2px 6px rgba(0, 0, 0, 0.06);
+    --shadow-2: 0 4px 12px rgba(0, 0, 0, 0.10);
+    --radius-card: 20px;
+    --radius-card-lg: 24px;
+    --radius-pill: 80px;
+    --radius-mega-pill: 145px;
+    --radius-outline-pill: 55px;
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
+
+  html {
+    scroll-behavior: smooth;
+  }
+
+  body {
+    font-family: "Noto Sans JP", sans-serif;
+    font-size: 15px;
+    font-weight: 400;
+    line-height: 1.8;
+    letter-spacing: 0.125em;
+    color: var(--c-text-main);
+    background: var(--c-bg);
+    font-feature-settings: normal;
+    overflow-wrap: break-word;
+    word-break: normal;
+  }
+
+  /* Full-width Top Pastel Hero */
+  .hero {
+    width: 100%;
+    background: linear-gradient(135deg, var(--c-primary-c) 0%, var(--c-primary-b) 55%, var(--c-surface-pink) 100%);
+    border-bottom: 3px solid var(--c-primary-a);
+    padding: 36px 24px 40px;
+  }
+
+  .hero-inner {
+    max-width: 1200px;
+    margin: 0 auto;
+    background: var(--c-bg);
+    border: 1px solid var(--c-primary-a);
+    border-radius: var(--radius-card-lg);
+    padding: 28px 32px;
+    box-shadow: var(--shadow-1);
+  }
+
+  .top-nav {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 16px;
+    margin-bottom: 20px;
+  }
+
+  .role-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    background: var(--c-primary-c);
+    border: 1px solid var(--c-primary);
+    color: var(--c-dial-primary);
+    padding: 8px 18px;
+    border-radius: var(--radius-pill);
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 1.2;
+    letter-spacing: normal;
+  }
+
+  .nav-links {
+    display: flex;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+
+  .nav-links a {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 44px;
+    padding: 8px 20px;
+    text-decoration: none;
+    font-size: 13px;
+    font-weight: 700;
+    line-height: 1.2;
+    letter-spacing: normal;
+    border-radius: var(--radius-outline-pill);
+    background: var(--c-bg);
+    color: var(--c-dial-primary);
+    border: 1px solid var(--c-primary);
+    box-shadow: var(--shadow-1);
+    transition: transform .15s, background .15s;
+  }
+
+  .nav-links a:hover {
+    background: var(--c-primary-c);
+    transform: translateY(-1px);
+  }
+
+  .nav-links a.active {
+    border-radius: var(--radius-pill);
+    background: var(--c-primary);
+    color: #ffffff;
+    border-color: var(--c-primary);
+  }
+
+  .nav-links a.pink-pill {
+    color: var(--c-pagetheme-sub);
+    border-color: var(--c-pagetheme-sub);
+  }
+
+  .nav-links a.pink-pill:hover {
+    background: var(--c-surface-pink);
+  }
+
+  .hero-en {
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1.2;
+    letter-spacing: normal;
+    color: var(--c-dial-primary);
+    margin-bottom: 6px;
+  }
+
+  .hero h1 {
+    font-size: 24px;
+    font-weight: 700;
+    line-height: 1.28;
+    letter-spacing: 0.083em;
+    color: var(--c-text-main);
+    margin-bottom: 12px;
+  }
+
+  .hero p {
+    max-width: 860px;
+    margin-bottom: 16px;
+  }
+
+  .meta-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .meta-pill {
+    display: inline-flex;
+    align-items: center;
+    background: var(--c-surface-gray-light);
+    border: 1px solid var(--c-surface-gray);
+    color: var(--c-text-main);
+    padding: 5px 14px;
+    border-radius: var(--radius-pill);
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 1.2;
+    letter-spacing: normal;
+  }
+
+  /* Main Container */
+  .layout {
+    max-width: 1200px;
+    margin: 40px auto 64px;
+    padding: 0 24px;
+    display: grid;
+    grid-template-columns: 264px minmax(0, 1fr);
+    gap: 24px;
+    align-items: start;
+  }
+
+  /* Sidebar TOC */
+  .toc {
+    position: sticky;
+    top: 24px;
+    background: var(--c-bg);
+    border: 1px solid var(--c-surface-gray);
+    border-radius: var(--radius-card);
+    padding: 20px 16px;
+    box-shadow: var(--shadow-1);
+  }
+
+  .toc h2 {
+    font-size: 14px;
+    font-weight: 700;
+    line-height: 1.2;
+    letter-spacing: 0.083em;
+    color: var(--c-dial-primary);
+    margin-bottom: 12px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--c-surface-gray);
+  }
+
+  .toc ol {
+    list-style: none;
+  }
+
+  .toc li {
+    margin: 4px 0;
+  }
+
+  .toc a {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 44px;
+    padding: 6px 12px;
+    border-radius: var(--radius-pill);
+    text-decoration: none;
+    color: var(--c-text-main);
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 1.3;
+    letter-spacing: normal;
+    transition: background .15s;
+  }
+
+  .toc a:hover {
+    background: var(--c-primary-c);
+    color: var(--c-dial-primary);
+  }
+
+  .dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+
+  .toc-note {
+    margin-top: 16px;
+    padding: 12px 14px;
+    background: var(--c-primary-c);
+    border-radius: 16px;
+    font-size: 12px;
+    line-height: 1.5;
+    letter-spacing: normal;
+  }
+
+  /* Category-themed Section Cards */
+  main {
+    display: flex;
+    flex-direction: column;
+    gap: 40px;
+  }
+
+  section.card {
+    --theme: var(--cat-cyan);
+    --theme-soft: var(--c-primary-c);
+    --theme-border: var(--c-primary-a);
+    --theme-label: var(--c-dial-primary);
+    --theme-badge-fg: #ffffff;
+
+    background: var(--c-bg);
+    border: 1px solid var(--c-surface-gray);
+    border-top: 6px solid var(--theme);
+    border-radius: var(--radius-card);
+    padding: 28px;
+    box-shadow: var(--shadow-1);
+  }
+
+  section.card[data-theme="cyan"] {
+    --theme: var(--cat-cyan);
+    --theme-soft: #f0f9fa;
+    --theme-border: #b5e5ef;
+    --theme-label: #71c6d6;
+    --theme-badge-fg: #ffffff;
+  }
+
+  section.card[data-theme="pink"] {
+    --theme: var(--cat-pink);
+    --theme-soft: #fdf5fa;
+    --theme-border: #f5c6da;
+    --theme-label: #e383a8;
+    --theme-badge-fg: #ffffff;
+  }
+
+  section.card[data-theme="purple"] {
+    --theme: var(--cat-purple);
+    --theme-soft: #faf5fc;
+    --theme-border: #e6cef0;
+    --theme-label: #b07cc4;
+    --theme-badge-fg: #ffffff;
+  }
+
+  section.card[data-theme="yellow"] {
+    --theme: var(--cat-yellow);
+    --theme-soft: #fefcf2;
+    --theme-border: #f5e29e;
+    --theme-label: #777777;
+    --theme-badge-fg: #777777;
+  }
+
+  section.card[data-theme="green"] {
+    --theme: var(--cat-green);
+    --theme-soft: #f3fcf6;
+    --theme-border: #bfeccf;
+    --theme-label: #5cb57a;
+    --theme-badge-fg: #ffffff;
+  }
+
+  section.card[data-theme="coral"] {
+    --theme: var(--cat-coral);
+    --theme-soft: #fdf5fa;
+    --theme-border: #f6bebe;
+    --theme-label: #e67272;
+    --theme-badge-fg: #ffffff;
+  }
+
+  .sec-head {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    margin-bottom: 24px;
+    padding-bottom: 16px;
+    border-bottom: 2px solid var(--theme-soft);
+  }
+
+  .step-num {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 46px;
+    height: 46px;
+    padding: 0 14px;
+    border-radius: var(--radius-pill);
+    background: var(--theme);
+    color: var(--theme-badge-fg);
+    font-weight: 700;
+    font-size: 16px;
+    line-height: 1.2;
+    letter-spacing: normal;
+    flex-shrink: 0;
+  }
+
+  .sec-title-group {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .sub-en {
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1.2;
+    letter-spacing: normal;
+    color: var(--theme-label);
+    text-transform: uppercase;
+  }
+
+  .sec-head h2 {
+    font-size: 22.5px;
+    font-weight: 700;
+    line-height: 1.2;
+    letter-spacing: 0.083em;
+    color: var(--c-text-main);
+  }
+
+  h3 {
+    font-size: 17.55px;
+    font-weight: 700;
+    line-height: 1.2;
+    letter-spacing: 0.107em;
+    color: var(--c-text-main);
+    margin: 24px 0 12px;
+    padding-left: 12px;
+    border-left: 4px solid var(--theme);
+  }
+
+  p {
+    margin-bottom: 16px;
+  }
+
+  ul, ol.steps {
+    margin: 8px 0 16px 24px;
+  }
+
+  li {
+    margin: 8px 0;
+  }
+
+  code {
+    font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+    background: var(--theme-soft);
+    border: 1px solid var(--theme-border);
+    color: var(--c-text-main);
+    padding: 2px 8px;
+    border-radius: 10px;
+    font-size: 13px;
+    letter-spacing: normal;
+  }
+
+  a {
+    color: var(--c-dial-primary);
+    font-weight: 700;
+  }
+
+  /* Callouts */
+  .callout {
+    border-radius: var(--radius-card);
+    padding: 16px 20px;
+    margin: 16px 0 24px;
+    background: var(--theme-soft);
+    border: 1px solid var(--theme-border);
+    border-left: 6px solid var(--theme);
+    box-shadow: var(--shadow-1);
+  }
+
+  .callout strong.title {
+    display: block;
+    font-size: 14px;
+    font-weight: 700;
+    line-height: 1.2;
+    letter-spacing: 0.05em;
+    margin-bottom: 8px;
+    color: var(--c-text-main);
+  }
+
+  .callout.warn {
+    background: #fefcf2;
+    border-color: #f5e29e;
+    border-left-color: var(--cat-yellow);
+  }
+
+  .callout.danger {
+    background: var(--c-surface-pink);
+    border-color: #f6bebe;
+    border-left-color: var(--cat-coral);
+  }
+
+  .callout.success {
+    background: #f3fcf6;
+    border-color: #bfeccf;
+    border-left-color: var(--cat-green);
+  }
+
+  /* Code Blocks (Pastel Sanrio Surface) */
+  .code-wrap {
+    margin: 16px 0 24px;
+    border-radius: var(--radius-card);
+    overflow: hidden;
+    border: 1px solid var(--theme-border);
+    background: var(--c-surface-gray-light);
+    box-shadow: var(--shadow-1);
+  }
+
+  .code-bar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 10px 18px;
+    background: var(--theme-soft);
+    border-bottom: 1px solid var(--theme-border);
+    color: var(--c-text-main);
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 1.2;
+    letter-spacing: normal;
+    gap: 12px;
+  }
+
+  .copy-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 36px;
+    padding: 6px 16px;
+    background: var(--c-bg);
+    color: var(--c-dial-primary);
+    border: 1px solid var(--c-primary);
+    border-radius: var(--radius-outline-pill);
+    font-family: "Noto Sans JP", sans-serif;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: normal;
+    cursor: pointer;
+    box-shadow: var(--shadow-1);
+    flex-shrink: 0;
+  }
+
+  .copy-btn:hover {
+    background: var(--c-primary);
+    color: #ffffff;
+  }
+
+  .code-wrap pre {
+    padding: 16px 20px;
+    overflow-x: auto;
+    color: var(--c-text-main);
+    font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+    font-size: 13px;
+    line-height: 1.6;
+    letter-spacing: normal;
+  }
+
+  .code-wrap pre code {
+    background: none;
+    border: none;
+    color: inherit;
+    padding: 0;
+    font-size: inherit;
+  }
+
+  /* Tables */
+  .table-wrap {
+    overflow-x: auto;
+    border: 1px solid var(--c-surface-gray);
+    border-radius: var(--radius-card);
+    margin: 16px 0 24px;
+    box-shadow: var(--shadow-1);
+  }
+
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 14px;
+    line-height: 1.6;
+    letter-spacing: 0.04em;
+  }
+
+  th, td {
+    border-bottom: 1px solid var(--c-surface-gray);
+    border-right: 1px solid var(--c-surface-gray);
+    padding: 12px 14px;
+    text-align: left;
+    vertical-align: top;
+  }
+
+  th:last-child, td:last-child { border-right: none; }
+  tr:last-child td { border-bottom: none; }
+
+  th {
+    background: var(--theme-soft);
+    font-weight: 700;
+    color: var(--c-text-main);
+  }
+
+  tr:nth-child(even) td {
+    background: var(--c-surface-gray-light);
+  }
+
+  /* Diagrams & Captures */
+  .diagram-box {
+    background: var(--c-bg);
+    border: 1px solid var(--theme-border);
+    border-radius: var(--radius-card);
+    padding: 18px;
+    margin: 16px 0 24px;
+    overflow-x: auto;
+    box-shadow: var(--shadow-1);
+  }
+
+  .diagram-box svg {
+    display: block;
+    margin: 0 auto;
+    max-width: 100%;
+    height: auto;
+    font-family: "Noto Sans JP", sans-serif;
+    letter-spacing: normal;
+  }
+
+  .diagram-caption {
+    text-align: center;
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 1.3;
+    letter-spacing: normal;
+    color: var(--c-text-main);
+    margin-top: 12px;
+  }
+
+  figure.capture {
+    margin: 18px 0 24px;
+    border: 1px solid var(--theme-border);
+    border-radius: var(--radius-card);
+    overflow: hidden;
+    background: var(--c-bg);
+    box-shadow: var(--shadow-1);
+  }
+
+  figure.capture img {
+    display: block;
+    width: 100%;
+    height: auto;
+    cursor: zoom-in;
+  }
+
+  figure.capture figcaption {
+    background: var(--theme-soft);
+    color: var(--c-text-main);
+    padding: 12px 18px;
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 1.4;
+    letter-spacing: normal;
+    border-top: 1px solid var(--theme-border);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .zoom-hint {
+    display: inline-flex;
+    align-items: center;
+    padding: 5px 14px;
+    background: var(--c-bg);
+    color: var(--theme-label);
+    border: 1px solid var(--theme);
+    border-radius: var(--radius-outline-pill);
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1.2;
+    letter-spacing: normal;
+    box-shadow: var(--shadow-1);
+    white-space: nowrap;
+  }
+
+  /* Checklist */
+  .checklist {
+    list-style: none;
+    margin: 12px 0 20px;
+    display: grid;
+    gap: 10px;
+  }
+
+  .checklist li {
+    background: var(--theme-soft);
+    border: 1px solid var(--theme-border);
+    border-radius: 16px;
+    padding: 12px 16px;
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    margin: 0;
+  }
+
+  .checklist input[type="checkbox"] {
+    margin-top: 5px;
+    width: 18px;
+    height: 18px;
+    accent-color: var(--c-pagetheme-sub);
+    flex-shrink: 0;
+  }
+
+  /* Mega Pill CTA Banner */
+  .cta-banner {
+    background: var(--c-surface-pink);
+    border: 1px solid var(--c-surface-pink-border);
+    border-radius: var(--radius-card-lg);
+    padding: 28px;
+    text-align: center;
+    box-shadow: var(--shadow-1);
+  }
+
+  .cta-banner p {
+    margin-bottom: 18px;
+    font-weight: 500;
+  }
+
+  .mega-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 52px;
+    padding: 14px 36px;
+    border-radius: var(--radius-mega-pill);
+    background: var(--c-pagetheme-sub);
+    color: #ffffff;
+    text-decoration: none;
+    font-size: 16px;
+    font-weight: 700;
+    line-height: 1.2;
+    letter-spacing: 0.08em;
+    box-shadow: var(--shadow-1);
+    transition: transform .15s, background .15s;
+  }
+
+  .mega-pill:hover {
+    background: var(--c-sanrio-plus-a);
+    transform: translateY(-1px);
+  }
+
+  /* Lightbox */
+  .lightbox {
+    display: none;
+    position: fixed;
+    inset: 0;
+    background: rgba(240, 249, 250, 0.92);
+    z-index: 9999;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+    cursor: zoom-out;
+  }
+
+  .lightbox.open {
+    display: flex;
+  }
+
+  .lightbox-frame {
+    background: var(--c-bg);
+    border: 2px solid var(--c-primary);
+    border-radius: var(--radius-card-lg);
+    padding: 12px;
+    box-shadow: var(--shadow-2);
+    max-width: 94vw;
+    max-height: 90vh;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 10px;
+  }
+
+  .lightbox img {
+    max-width: 90vw;
+    max-height: 80vh;
+    border-radius: 14px;
+    display: block;
+  }
+
+  .lightbox-close {
+    background: var(--c-pagetheme-sub);
+    color: #ffffff;
+    border: none;
+    border-radius: var(--radius-pill);
+    padding: 8px 20px;
+    font-family: "Noto Sans JP", sans-serif;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: normal;
+    cursor: pointer;
+  }
+
+  /* Fixed Page Top Button (DESIGN.md Section 4) */
+  .page-top {
+    position: fixed;
+    right: 24px;
+    bottom: 24px;
+    width: 56px;
+    height: 56px;
+    border-radius: 300px;
+    background: var(--c-primary);
+    color: var(--c-text-main);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    text-decoration: none;
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 1.1;
+    letter-spacing: normal;
+    box-shadow: var(--shadow-2);
+    z-index: 500;
+  }
+
+  .page-top:hover {
+    background: var(--c-primary-a);
+  }
+
+  /* Full-width Footer */
+  footer {
+    width: 100%;
+    background: var(--c-primary-c);
+    border-top: 2px solid var(--c-primary-a);
+    padding: 24px;
+  }
+
+  .footer-inner {
+    max-width: 1200px;
+    margin: 0 auto;
+    font-size: 12px;
+    line-height: 1.5;
+    letter-spacing: normal;
+    display: flex;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+
+  @media (max-width: 1023px) {
+    .layout { grid-template-columns: 1fr; }
+    .toc { position: static; }
+  }
+
+  @media (max-width: 767px) {
+    .hero-inner { padding: 20px; }
+    .hero h1 { font-size: 21px; }
+    .sec-head h2 { font-size: 20.5px; }
+    body { font-size: 14px; }
+    .nav-links { width: 100%; }
+    .nav-links a { width: 100%; }
+    .mega-pill { width: 100%; }
+  }
+
+  @media print {
+    .toc, .copy-btn, .zoom-hint, .nav-links, .page-top, .cta-banner { display: none !important; }
+    .layout { display: block; max-width: 100%; padding: 0; }
+    section.card { box-shadow: none; break-inside: avoid; margin-bottom: 20px; }
+  }
+</style>
+</head>
+<body id="top">
+
+<header class="hero">
+  <div class="hero-inner">
+    <div class="top-nav">
+      <span class="role-badge">&#128421; 管理者（収集・分析サーバ側）ガイド</span>
+      <nav class="nav-links">
+        <a href="admin-server-guide.html" class="active">管理者（サーバ）手順書</a>
+        <a href="client-user-guide.html" class="pink-pill">利用者（クライアント）手順書</a>
+        <a href="../examples/README.md">サンプル出力集</a>
+      </nav>
+    </div>
+    <div class="hero-en">ADMIN SERVER SETUP &amp; OPERATIONS GUIDE</div>
+    <h1>GitHub Copilot 利用分析・AI改善提案プラットフォーム<br>管理者（サーバ）導入・運用手順書</h1>
+    <p>Docker / WSL2 を一切使わず、Windows ネイティブ（<code>otelcol-contrib.exe</code> + SQLite WAL/FTS5 + .NET 10 CLI）のみで安全にテレメトリを収集・マスキング・蓄積し、週次 AI 改善提案レポートを生成するための構築手順です。</p>
+    <div class="meta-pills">
+      <span class="meta-pill">対象 OS: Windows 11 / Windows Server</span>
+      <span class="meta-pill">実行基盤: 完全ノンコンテナ（Docker / WSL2 不使用）</span>
+      <span class="meta-pill">ライセンス: MIT / Apache 2.0 / Public Domain のみ</span>
+      <span class="meta-pill">必要権限: Windows サービス登録時のみ管理者権限</span>
+    </div>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="toc">
+    <h2>もくじ / CONTENTS</h2>
+    <ol>
+      <li><a href="#arch"><span class="dot" style="background:var(--cat-cyan);"></span>0. 全体構成と図解</a></li>
+      <li><a href="#prereq"><span class="dot" style="background:var(--cat-yellow);"></span>1. 事前準備・前提条件</a></li>
+      <li><a href="#step1"><span class="dot" style="background:var(--cat-green);"></span>2. OTel Collector 導入・サービス化</a></li>
+      <li><a href="#step2"><span class="dot" style="background:var(--cat-coral);"></span>3. 疎通・マスキング自動検証</a></li>
+      <li><a href="#network"><span class="dot" style="background:var(--cat-purple);"></span>4. 社内集約サーバ公開時の設定</a></li>
+      <li><a href="#step3"><span class="dot" style="background:var(--cat-cyan);"></span>5. SQLite 取り込み・分析・検索</a></li>
+      <li><a href="#step4"><span class="dot" style="background:var(--cat-pink);"></span>6. AI 改善提案レポート生成</a></li>
+      <li><a href="#ops"><span class="dot" style="background:var(--cat-green);"></span>7. 週次自動化と保守・障害対応</a></li>
+    </ol>
+    <div class="toc-note">
+      <strong>&#128161; 使い方のヒント</strong><br>
+      キャプチャ画像はクリックで拡大表示できます。コマンド右上のボタンでそのままコピーできます。
+    </div>
+  </aside>
+
+  <main>
+    <!-- 0. Architecture (Character Cyan) -->
+    <section class="card" id="arch" data-theme="cyan">
+      <div class="sec-head">
+        <span class="step-num">0</span>
+        <div class="sec-title-group">
+          <span class="sub-en">Architecture &amp; Data Flow</span>
+          <h2>全体アーキテクチャとデータフロー図解</h2>
+        </div>
+      </div>
+      <p>本基盤は 4 層構成で動作します。機密トークンのマスキングと肥大化属性（<code>gen_ai.tool.definitions</code>）の削除を<strong>ディスク書き込み前の OTel Collector 層で強制実施</strong>し、全ログを AI に渡さずルールベースで上位 5〜10% の非効率セッションのみを抽出する点が特徴です。</p>
+
+      <div class="diagram-box">
+        <svg viewBox="0 0 980 310" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="全体4層アーキテクチャ図">
+          <defs>
+            <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#71c6d6"/>
+            </marker>
+            <marker id="arr-pink" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#e383a8"/>
+            </marker>
+          </defs>
+
+          <!-- Zone Backgrounds -->
+          <rect x="8" y="12" width="196" height="284" rx="20" fill="#f0f9fa" stroke="#8bd0dd" stroke-width="1.8"/>
+          <text x="106" y="34" text-anchor="middle" font-size="11.5" font-weight="700" fill="#71c6d6">1. 利用者端末（クライアント）</text>
+
+          <rect x="226" y="12" width="746" height="284" rx="20" fill="#f7f7f7" stroke="#dddddd" stroke-width="1.8" stroke-dasharray="6 4"/>
+          <text x="599" y="34" text-anchor="middle" font-size="11.5" font-weight="700" fill="#777777">管理者（収集・蓄積・分析サーバ：Windows ネイティブ／ノンコンテナ）</text>
+
+          <!-- Client boxes -->
+          <rect x="24" y="56" width="164" height="74" rx="16" fill="#ffffff" stroke="#8bd0dd" stroke-width="1.6"/>
+          <text x="106" y="79" text-anchor="middle" font-size="12" font-weight="700" fill="#777777">VS Code Copilot Chat</text>
+          <text x="106" y="98" text-anchor="middle" font-size="10.5" fill="#777777">captureContent: true</text>
+          <text x="106" y="114" text-anchor="middle" font-size="10.5" font-weight="700" fill="#71c6d6">captureIdentity: false</text>
+
+          <rect x="24" y="152" width="164" height="66" rx="16" fill="#ffffff" stroke="#8bd0dd" stroke-width="1.6"/>
+          <text x="106" y="177" text-anchor="middle" font-size="12" font-weight="700" fill="#777777">GitHub Copilot CLI</text>
+          <text x="106" y="196" text-anchor="middle" font-size="10.5" fill="#777777">OTLP/HTTP 環境変数</text>
+
+          <rect x="24" y="236" width="164" height="44" rx="22" fill="#e2f2f7" stroke="#8bd0dd"/>
+          <text x="106" y="255" text-anchor="middle" font-size="10.5" font-weight="700" fill="#777777">OTLP/HTTP (Port 4318)</text>
+          <text x="106" y="270" text-anchor="middle" font-size="10" fill="#777777">ローカル or 社内限定送信</text>
+
+          <!-- Layer 2: OTel Collector (Spot Green) -->
+          <rect x="244" y="52" width="212" height="228" rx="20" fill="#ffffff" stroke="#91dea9" stroke-width="2"/>
+          <rect x="244" y="52" width="212" height="32" rx="16" fill="#91dea9"/>
+          <text x="350" y="72" text-anchor="middle" font-size="12" font-weight="700" fill="#ffffff">2. 浄化・受信層 (常駐サービス)</text>
+          <text x="350" y="102" text-anchor="middle" font-size="12" font-weight="700" fill="#777777">otelcol-contrib.exe</text>
+          <text x="350" y="118" text-anchor="middle" font-size="10.5" fill="#777777">Apache 2.0 / Windows Service</text>
+
+          <rect x="258" y="128" width="184" height="52" rx="14" fill="#fdf5fa" stroke="#f08080"/>
+          <text x="350" y="146" text-anchor="middle" font-size="11" font-weight="700" fill="#e67272">transform/sanitize</text>
+          <text x="350" y="162" text-anchor="middle" font-size="10" fill="#777777">ghp_ / sk- / Bearer → [REDACTED]</text>
+          <text x="350" y="174" text-anchor="middle" font-size="10" fill="#777777">gen_ai.tool.definitions 削除</text>
+
+          <rect x="258" y="190" width="184" height="40" rx="14" fill="#f3fcf6" stroke="#91dea9"/>
+          <text x="350" y="207" text-anchor="middle" font-size="11" font-weight="700" fill="#777777">file エクスポーター</text>
+          <text x="350" y="222" text-anchor="middle" font-size="10" fill="#777777">50MB / 30世代 / 90日ローテ</text>
+
+          <rect x="258" y="238" width="184" height="28" rx="14" fill="#f7f7f7" stroke="#dddddd"/>
+          <text x="350" y="256" text-anchor="middle" font-size="10.5" font-weight="700" fill="#777777">data/raw/traces.jsonl</text>
+
+          <!-- Layer 3: SQLite (Character Cyan) -->
+          <rect x="490" y="52" width="208" height="228" rx="20" fill="#ffffff" stroke="#8bd0dd" stroke-width="2"/>
+          <rect x="490" y="52" width="208" height="32" rx="16" fill="#8bd0dd"/>
+          <text x="594" y="72" text-anchor="middle" font-size="12" font-weight="700" fill="#ffffff">3. 蓄積・検索層 (.NET + SQLite)</text>
+          <text x="594" y="102" text-anchor="middle" font-size="12" font-weight="700" fill="#777777">telemetry.db (WAL + FTS5)</text>
+          <text x="594" y="118" text-anchor="middle" font-size="10.5" fill="#777777">Microsoft.Data.Sqlite (MIT)</text>
+
+          <rect x="504" y="128" width="180" height="44" rx="14" fill="#f0f9fa" stroke="#b5e5ef"/>
+          <text x="594" y="146" text-anchor="middle" font-size="11" font-weight="700" fill="#71c6d6">ingest（冪等差分取り込み）</text>
+          <text x="594" y="162" text-anchor="middle" font-size="10" fill="#777777">trace_id + span_id 重複スキップ</text>
+
+          <rect x="504" y="182" width="180" height="44" rx="14" fill="#f0f9fa" stroke="#b5e5ef"/>
+          <text x="594" y="200" text-anchor="middle" font-size="11" font-weight="700" fill="#71c6d6">v_chat_spans ビュー集計</text>
+          <text x="594" y="216" text-anchor="middle" font-size="10" fill="#777777">chat 限定＋加重キャッシュ率</text>
+
+          <rect x="504" y="236" width="180" height="30" rx="15" fill="#f7f7f7" stroke="#dddddd"/>
+          <text x="594" y="255" text-anchor="middle" font-size="10.5" font-weight="700" fill="#777777">search (FTS5) / purge (90日)</text>
+
+          <!-- Layer 4: Analyze & Advise (Goods Pink / Movie Purple) -->
+          <rect x="732" y="52" width="224" height="228" rx="20" fill="#ffffff" stroke="#e383a8" stroke-width="2"/>
+          <rect x="732" y="52" width="224" height="32" rx="16" fill="#e383a8"/>
+          <text x="844" y="72" text-anchor="middle" font-size="12" font-weight="700" fill="#ffffff">4. 抽出・AI改善提案層</text>
+
+          <rect x="746" y="96" width="196" height="58" rx="14" fill="#faf5fc" stroke="#cda1dc"/>
+          <text x="844" y="114" text-anchor="middle" font-size="11.5" font-weight="700" fill="#777777">analyze（ルールベース抽出）</text>
+          <text x="844" y="130" text-anchor="middle" font-size="10" fill="#777777">4ルールで上位 5〜10% のみ抽出</text>
+          <text x="844" y="144" text-anchor="middle" font-size="10" fill="#777777">analysis.json + summary.md</text>
+
+          <rect x="746" y="166" width="196" height="62" rx="14" fill="#fdf5fa" stroke="#e383a8"/>
+          <text x="844" y="185" text-anchor="middle" font-size="11.5" font-weight="700" fill="#e383a8">advise（IChatClient / LLM）</text>
+          <text x="844" y="201" text-anchor="middle" font-size="10" fill="#777777">.github/instructions &amp; SKILL.md 突合</text>
+          <text x="844" y="217" text-anchor="middle" font-size="10" fill="#777777">OpenAI互換 / Azure OpenAI</text>
+
+          <rect x="746" y="240" width="196" height="30" rx="15" fill="#e383a8"/>
+          <text x="844" y="259" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">週次改善レポート → PR 反映</text>
+
+          <!-- Arrows -->
+          <path d="M 188 93 L 240 130" stroke="#71c6d6" stroke-width="2" fill="none" marker-end="url(#arr)"/>
+          <path d="M 188 185 L 240 160" stroke="#71c6d6" stroke-width="2" fill="none" marker-end="url(#arr)"/>
+          <path d="M 456 254 L 486 156" stroke="#71c6d6" stroke-width="2" fill="none" marker-end="url(#arr)"/>
+          <path d="M 698 190 L 728 130" stroke="#e383a8" stroke-width="2" fill="none" marker-end="url(#arr-pink)"/>
+          <path d="M 844 154 L 844 164" stroke="#e383a8" stroke-width="2" fill="none" marker-end="url(#arr-pink)"/>
+          <path d="M 844 228 L 844 238" stroke="#e383a8" stroke-width="2" fill="none" marker-end="url(#arr-pink)"/>
+        </svg>
+        <div class="diagram-caption">図 1: Copilot Telemetry Advisor 全体アーキテクチャ（完全ノンコンテナ Windows 構成）</div>
+      </div>
+
+      <h3>採用 OSS とライセンス適合一覧</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>コンポーネント</th><th>採用技術 / パッケージ</th><th>ライセンス</th><th>役割</th></tr>
+          </thead>
+          <tbody>
+            <tr><td style="white-space:nowrap;">収集・浄化エージェント</td><td><code>otelcol-contrib.exe</code> (v0.166.0 Windows amd64)</td><td style="white-space:nowrap;">Apache 2.0</td><td>OTLP 受信・正規表現マスキング・属性削除・JSONL ローテーション</td></tr>
+            <tr><td style="white-space:nowrap;">データベース</td><td>SQLite (WAL + FTS5 <code>trigram</code>) / <code>Microsoft.Data.Sqlite</code></td><td style="white-space:nowrap;">Public Domain / MIT</td><td>単一ファイル蓄積・冪等登録・日本語全文検索</td></tr>
+            <tr><td style="white-space:nowrap;">分析・提案 CLI</td><td>.NET 10 LTS / <code>Microsoft.Extensions.AI</code> / <code>Azure.AI.OpenAI</code></td><td style="white-space:nowrap;">MIT</td><td>ルールベース抽出・LLM 改善提案生成</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 1. Prerequisites (Digital Yellow) -->
+    <section class="card" id="prereq" data-theme="yellow">
+      <div class="sec-head">
+        <span class="step-num">1</span>
+        <div class="sec-title-group">
+          <span class="sub-en">Prerequisites</span>
+          <h2>事前準備・前提条件の確認</h2>
+        </div>
+      </div>
+      <p>サーバ（または検証用 Windows PC）に以下が揃っていることを確認します。</p>
+      <ul class="checklist">
+        <li><input type="checkbox"> <span><strong>OS</strong>: Windows 11 (64-bit) または Windows Server 2019 以降（Docker / WSL2 は不要）</span></li>
+        <li><input type="checkbox"> <span><strong>.NET 10 LTS SDK</strong>: <code>dotnet --list-sdks</code> で <code>10.0.x</code> が表示されること</span></li>
+        <li><input type="checkbox"> <span><strong>管理者権限 PowerShell</strong>: Windows サービス登録（<code>-RegisterService</code>）時に必要</span></li>
+        <li><input type="checkbox"> <span><strong>アウトバウンド通信（初回のみ）</strong>: <code>github.com</code>（<code>otelcol-contrib</code> 取得）および <code>api.nuget.org</code>（.NET ビルド時）</span></li>
+        <li><input type="checkbox"> <span><strong>データ保存先パス</strong>: OneDrive 同期フォルダ外（推奨: <code>C:\ProgramData\copilot-telemetry-advisor\raw</code>）を確保</span></li>
+      </ul>
+
+      <div class="code-wrap">
+        <div class="code-bar"><span>PowerShell — 前提ツール確認</span><button class="copy-btn" onclick="copyCode(this)">コピー</button></div>
+        <pre><code># .NET 10 SDK と Git の確認
+dotnet --list-sdks
+git --version
+
+# リポジトリの取得・移動（例: C:\work 配下）
+git clone &lt;リポジトリURL&gt; C:\work\copilot-telemetry-advisor
+Set-Location C:\work\copilot-telemetry-advisor</code></pre>
+      </div>
+    </section>
+
+    <!-- 2. Step 1: OTel Collector Setup & Windows Service (Spot Green) -->
+    <section class="card" id="step1" data-theme="green">
+      <div class="sec-head">
+        <span class="step-num">2</span>
+        <div class="sec-title-group">
+          <span class="sub-en">Collector Setup &amp; Windows Service</span>
+          <h2>OTel Collector 導入と Windows サービス登録</h2>
+        </div>
+      </div>
+      <p><strong>管理者として起動した PowerShell</strong> から <code>scripts/setup-otelcol.ps1</code> を実行します。この 1 コマンドで、バイナリ取得・SHA-256 検証・設定構文チェック・Windows ネイティブサービス登録・自動起動・ポート 4318 待受確認までを一括完了します。</p>
+
+      <div class="code-wrap">
+        <div class="code-bar"><span>管理者 PowerShell — 導入＋Windows サービス登録（推奨）</span><button class="copy-btn" onclick="copyCode(this)">コピー</button></div>
+        <pre><code>Set-Location C:\work\copilot-telemetry-advisor
+
+# OneDrive 同期ロックを避けるため、データ出力先は ProgramData 配下を推奨
+.\scripts\setup-otelcol.ps1 -RegisterService -DataDir "C:\ProgramData\copilot-telemetry-advisor\raw"</code></pre>
+      </div>
+
+      <div class="callout warn">
+        <strong class="title">&#9888; OneDrive 配下にリポジトリを配置している場合の注意</strong>
+        OneDrive 同期フォルダ内で常駐サービスが <code>traces.jsonl</code> の追記・ローテーションを行うと、同期クライアントとのファイルロック競合が発生する可能性があります。運用時は上記のように <code>-DataDir</code> を OneDrive 外のローカルパスへ指定してください。
+      </div>
+
+      <figure class="capture">
+        <img src="images/admin-01-setup-otelcol.png" alt="setup-otelcol.ps1 実行キャプチャ" onclick="openLightbox(this)">
+        <figcaption>
+          <span>キャプチャ 1: <code>setup-otelcol.ps1 -RegisterService</code> 実行結果（① SHA-256 検証 → ② YAML 検証 → ③ サービス常駐 → ④ 4318 待受）</span>
+          <span class="zoom-hint">&#128269; クリックで拡大</span>
+        </figcaption>
+      </figure>
+
+      <h3>Windows サービス稼働・ポート待受の確認</h3>
+      <p>サービス登録後、<code>services.msc</code>（サービス管理コンソール）または PowerShell で <code>CopilotOtelCollector</code> が <code>Running / Automatic</code> であること、およびポート <code>4318</code> が待ち受けていることを確認します。</p>
+
+      <div class="code-wrap">
+        <div class="code-bar"><span>PowerShell — サービス状態と待受ポート確認</span><button class="copy-btn" onclick="copyCode(this)">コピー</button></div>
+        <pre><code>Get-Service -Name CopilotOtelCollector | Format-Table Name, Status, StartType -AutoSize
+Get-NetTCPConnection -LocalPort 4318 -State Listen | Format-Table LocalAddress, LocalPort, State, OwningProcess -AutoSize</code></pre>
+      </div>
+
+      <figure class="capture">
+        <img src="images/admin-02-windows-service.png" alt="Windows サービス確認キャプチャ" onclick="openLightbox(this)">
+        <figcaption>
+          <span>キャプチャ 2: Windows サービス（<code>services.msc</code>）と PowerShell による常駐・<code>127.0.0.1:4318</code> 待受確認</span>
+          <span class="zoom-hint">&#128269; クリックで拡大</span>
+        </figcaption>
+      </figure>
+    </section>
+
+    <!-- 3. Step 2: Verification & Masking (News Coral) -->
+    <section class="card" id="step2" data-theme="coral">
+      <div class="sec-head">
+        <span class="step-num">3</span>
+        <div class="sec-title-group">
+          <span class="sub-en">Verification &amp; Secret Masking</span>
+          <h2>OTLP 疎通・機密マスキング自動検証</h2>
+        </div>
+      </div>
+      <p>クライアント設定を配布する前に、必ず <code>scripts/test-otlp.ps1</code> を実行し、<strong>API キー・トークンが確実に <code>[REDACTED]</code> 化され、<code>gen_ai.tool.definitions</code> が除去されること</strong>を自動検証します。</p>
+
+      <div class="code-wrap">
+        <div class="code-bar"><span>PowerShell — 自動検証スクリプト実行</span><button class="copy-btn" onclick="copyCode(this)">コピー</button></div>
+        <pre><code>.\scripts\test-otlp.ps1</code></pre>
+      </div>
+
+      <p>※ <code>test-otlp.ps1</code> は Windows サービスのレジストリ（<code>COPILOT_OTEL_OUTPUT_PATH</code>）から出力先 JSONL パスを自動検出するため、<code>-DataDir</code> を変更した場合でも引数なしでそのまま検証できます。</p>
+
+      <figure class="capture">
+        <img src="images/admin-03-test-otlp-masking.png" alt="test-otlp.ps1 全20項目PASSおよびJSONLマスク実データ" onclick="openLightbox(this)">
+        <figcaption>
+          <span>キャプチャ 3: <code>test-otlp.ps1</code> 実測結果（全 20 項目 PASS）と、実際に出力されたマスク済み JSONL の確認</span>
+          <span class="zoom-hint">&#128269; クリックで拡大</span>
+        </figcaption>
+      </figure>
+
+      <div class="callout success">
+        <strong class="title">&#10004; 検証済みマスキング対象（Span Attributes / Span Events / status.message すべてに適用）</strong>
+        GitHub PAT（<code>ghp_*</code> / <code>github_pat_*</code> 等）、OpenAI / Anthropic キー（<code>sk-*</code>）、AWS キー（<code>AKIA*</code>）、Google / Slack キー、<code>Bearer</code> / <code>Basic</code> 認証ヘッダ、URL 認証情報（<code>postgres://user:pass@...</code>）、Azure SAS（<code>sig=...</code>）、<code>Password=</code> / <code>ApiKey=</code>（引用符付き・JSON エスケープ付き含む）、PEM 秘密鍵ブロック。
+      </div>
+    </section>
+
+    <!-- 4. Network / Team Server Deployment (Movie Purple) -->
+    <section class="card" id="network" data-theme="purple">
+      <div class="sec-head">
+        <span class="step-num">4</span>
+        <div class="sec-title-group">
+          <span class="sub-en">Network Topology</span>
+          <h2>ローカル検証構成 vs 社内集約サーバ構成（チーム展開時）</h2>
+        </div>
+      </div>
+      <p>初期状態の <code>otel-collector/config.yaml</code> はセキュリティ優先で <code>127.0.0.1:4318</code>（ローカルループバック限定）に設定されています。複数名の開発者端末から 1 台の社内収集サーバへ集約する場合は、下図のとおり社内ネットワーク保護を行った上でエンドポイントを切り替えます。</p>
+
+      <div class="diagram-box">
+        <svg viewBox="0 0 940 250" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="ローカル検証と社内集約サーバのネットワーク比較図">
+          <defs>
+            <marker id="a2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#cda1dc"/>
+            </marker>
+          </defs>
+          <!-- Left: Local -->
+          <rect x="10" y="12" width="420" height="226" rx="20" fill="#f7f7f7" stroke="#dddddd" stroke-width="1.5"/>
+          <rect x="10" y="12" width="420" height="34" rx="16" fill="#91dea9"/>
+          <text x="220" y="34" text-anchor="middle" font-size="12.5" font-weight="700" fill="#ffffff">パターン A: ローカル単体検証（初期設定）</text>
+
+          <rect x="34" y="64" width="150" height="80" rx="16" fill="#ffffff" stroke="#8bd0dd" stroke-width="1.6"/>
+          <text x="109" y="96" text-anchor="middle" font-size="12" font-weight="700" fill="#777777">VS Code / CLI</text>
+          <text x="109" y="116" text-anchor="middle" font-size="10.5" fill="#777777">同一 PC 内送信</text>
+
+          <rect x="246" y="64" width="160" height="80" rx="16" fill="#ffffff" stroke="#91dea9" stroke-width="1.6"/>
+          <text x="326" y="92" text-anchor="middle" font-size="12" font-weight="700" fill="#777777">otelcol-contrib</text>
+          <text x="326" y="112" text-anchor="middle" font-size="11" font-weight="700" fill="#71c6d6">127.0.0.1:4318</text>
+          <text x="326" y="129" text-anchor="middle" font-size="10" fill="#777777">外部から一切アクセス不可</text>
+
+          <path d="M 184 104 L 242 104" stroke="#cda1dc" stroke-width="2" marker-end="url(#a2)"/>
+          <rect x="34" y="164" width="372" height="54" rx="16" fill="#f3fcf6" stroke="#91dea9"/>
+          <text x="220" y="186" text-anchor="middle" font-size="11.5" font-weight="700" fill="#777777">ファイアウォール設定不要・即座に検証可能</text>
+          <text x="220" y="204" text-anchor="middle" font-size="10.5" fill="#777777">クライアント設定: http://127.0.0.1:4318</text>
+
+          <!-- Right: Team Server -->
+          <rect x="454" y="12" width="476" height="226" rx="20" fill="#faf5fc" stroke="#cda1dc" stroke-width="1.5"/>
+          <rect x="454" y="12" width="476" height="34" rx="16" fill="#cda1dc"/>
+          <text x="692" y="34" text-anchor="middle" font-size="12.5" font-weight="700" fill="#ffffff">パターン B: 社内集約サーバ運用（チーム全体収集）</text>
+
+          <rect x="472" y="60" width="128" height="44" rx="14" fill="#ffffff" stroke="#8bd0dd"/>
+          <text x="536" y="86" text-anchor="middle" font-size="11" font-weight="700" fill="#777777">開発者 PC A / B / C</text>
+
+          <rect x="472" y="114" width="128" height="36" rx="18" fill="#e2f2f7" stroke="#8bd0dd"/>
+          <text x="536" y="136" text-anchor="middle" font-size="10" font-weight="700" fill="#777777">社内 LAN / VPN 限定</text>
+
+          <rect x="636" y="60" width="116" height="90" rx="16" fill="#fefcf2" stroke="#f2d36b" stroke-width="1.6"/>
+          <text x="694" y="84" text-anchor="middle" font-size="11" font-weight="700" fill="#777777">FW + TLS終端</text>
+          <text x="694" y="102" text-anchor="middle" font-size="9.5" fill="#777777">社内サブネットのみ許可</text>
+          <text x="694" y="118" text-anchor="middle" font-size="9.5" fill="#777777">HTTPS (IIS / Caddy等)</text>
+          <text x="694" y="134" text-anchor="middle" font-size="9.5" fill="#777777">→ 127.0.0.1:4318 転送</text>
+
+          <rect x="782" y="60" width="132" height="90" rx="16" fill="#ffffff" stroke="#91dea9" stroke-width="1.6"/>
+          <text x="848" y="88" text-anchor="middle" font-size="11.5" font-weight="700" fill="#777777">otelcol-contrib</text>
+          <text x="848" y="106" text-anchor="middle" font-size="10.5" font-weight="700" fill="#71c6d6">127.0.0.1:4318</text>
+          <text x="848" y="124" text-anchor="middle" font-size="9.5" fill="#777777">SQLite + CLI 分析</text>
+
+          <path d="M 600 82 L 632 82" stroke="#cda1dc" stroke-width="2" marker-end="url(#a2)"/>
+          <path d="M 752 104 L 778 104" stroke="#cda1dc" stroke-width="2" marker-end="url(#a2)"/>
+
+          <rect x="472" y="164" width="442" height="54" rx="16" fill="#ffffff" stroke="#cda1dc"/>
+          <text x="693" y="185" text-anchor="middle" font-size="11" font-weight="700" fill="#777777">推奨: リバースプロキシで HTTPS 終端し Collector 自体は 127.0.0.1 を維持</text>
+          <text x="693" y="203" text-anchor="middle" font-size="10" fill="#777777">（社内閉域で直接 HTTP 受信する場合のみ config.yaml を サーバLAN IP:4318 へ変更＋FWで送信元制限）</text>
+        </svg>
+        <div class="diagram-caption">図 2: ローカル検証構成（パターン A）とチーム集約サーバ構成（パターン B）</div>
+      </div>
+
+      <div class="callout danger">
+        <strong class="title">&#128274; 社内集約サーバ化時のセキュリティ鉄則</strong>
+        <ul>
+          <li>インターネットへ 4318 ポートを絶対に公開しないでください。</li>
+          <li>チャット本文（<code>captureContent: true</code>）をネットワーク経由で送信するため、社内集約時は <strong>TLS（HTTPS）リバースプロキシ</strong>経由で <code>127.0.0.1:4318</code> へ中継する構成を推奨します。</li>
+          <li>社内閉域 LAN で直接 <code>otelcol-contrib</code> を待ち受ける場合は、Windows ファイアウォールで送信元を社内開発サブネット（例: <code>10.0.0.0/8</code>）に限定してください。</li>
+        </ul>
+      </div>
+
+      <div class="code-wrap">
+        <div class="code-bar"><span>管理者 PowerShell — 社内閉域で直接 4318 受信する場合の Windows Firewall 制限例</span><button class="copy-btn" onclick="copyCode(this)">コピー</button></div>
+        <pre><code># 送信元サブネットを限定して TCP 4318 の受信を許可（例: 192.168.10.0/24）
+New-NetFirewallRule `
+  -DisplayName "Copilot OTel Collector (Internal LAN Only)" `
+  -Direction Inbound `
+  -Protocol TCP `
+  -LocalPort 4318 `
+  -RemoteAddress "192.168.10.0/24" `
+  -Action Allow</code></pre>
+      </div>
+    </section>
+
+    <!-- 5. Step 3: Ingest, Analyze, Search, Purge (Character Cyan) -->
+    <section class="card" id="step3" data-theme="cyan">
+      <div class="sec-head">
+        <span class="step-num">5</span>
+        <div class="sec-title-group">
+          <span class="sub-en">SQLite Storage &amp; Rule Analysis</span>
+          <h2>SQLite 取り込み・分析・全文検索・パージ実行（Phase 2）</h2>
+        </div>
+      </div>
+      <p>収集された JSONL ファイル群を <code>CopilotTelemetryAdvisor.Cli</code> で SQLite（WAL モード＋FTS5）へ取り込み、モデル別集計と非効率セッション上位 5〜10% を抽出します。</p>
+
+      <div class="code-wrap">
+        <div class="code-bar"><span>PowerShell — Phase 2 基本コマンド一式</span><button class="copy-btn" onclick="copyCode(this)">コピー</button></div>
+        <pre><code># 1. JSONL を SQLite へ冪等差分取り込み（90日超過データの自動パージ付き）
+dotnet run --project src/CopilotTelemetryAdvisor.Cli -- ingest `
+  --raw-dir "C:\ProgramData\copilot-telemetry-advisor\raw" `
+  --db "C:\ProgramData\copilot-telemetry-advisor\telemetry.db" `
+  --purge-expired --retention-days 90
+
+# 2. 直近 7 日間を集計し、上位 10% の非効率セッション JSON + 週次サマリー MD を出力
+dotnet run --project src/CopilotTelemetryAdvisor.Cli -- analyze `
+  --days 7 `
+  --db "C:\ProgramData\copilot-telemetry-advisor\telemetry.db" `
+  --out-dir ".\output"
+
+# 3. 日本語・英語のチャット本文を FTS5 全文検索（2文字以下は自動で LIKE 検索）
+dotnet run --project src/CopilotTelemetryAdvisor.Cli -- search `
+  --query "トークン検証" `
+  --db "C:\ProgramData\copilot-telemetry-advisor\telemetry.db"
+
+# 4. 保持期間超過レコードの手動パージ（まず --dry-run で件数確認 → --vacuum で最適化）
+dotnet run --project src/CopilotTelemetryAdvisor.Cli -- purge --retention-days 90 --dry-run
+dotnet run --project src/CopilotTelemetryAdvisor.Cli -- purge --retention-days 90 --vacuum</code></pre>
+      </div>
+
+      <figure class="capture">
+        <img src="images/admin-04-cli-ingest-analyze.png" alt="Phase 2 & 3 CLI 実行画面キャプチャ" onclick="openLightbox(this)">
+        <figcaption>
+          <span>キャプチャ 4: 実際の CLI 実行結果（① <code>ingest</code> / ② <code>analyze</code> / ③ <code>search</code> FTS5 / ④ <code>advise --dry-run-prompt</code>）</span>
+          <span class="zoom-hint">&#128269; クリックで拡大</span>
+        </figcaption>
+      </figure>
+
+      <h3>メトリクス集計の厳守仕様と 4 つの抽出ルール</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>ルール ID / 指標</th><th>判定・算出ロジック</th><th>意図</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><strong>トークン二重計上防止</strong></td><td><code>v_chat_spans</code>（<code>gen_ai.operation.name == "chat"</code> 限定）のみを集計</td><td>親スパン <code>invoke_agent</code> との二重計上を構造的に排除</td></tr>
+            <tr><td><strong>加重キャッシュヒット率</strong></td><td><code>SUM(cache_read_input_tokens) / SUM(input_tokens) * 100</code></td><td>単純平均による過大・過小評価を防ぎ実トークン消費を正確に把握</td></tr>
+            <tr><td><code>R1_HIGH_TURN_COUNT</code></td><td>1 セッション内 <code>chat</code> ターン数 &ge; 8（設定変更可）</td><td>指示不足・迷走・手戻りが多いセッションを検出</td></tr>
+            <tr><td><code>R2_TOOL_FAILURE_CHAIN</code></td><td>ツールエラー &ge; 2回、連続エラー &ge; 2回、または同一ツール 3回以上連続実行</td><td>ビルド/テスト/パッチ失敗ループの原因を特定</td></tr>
+            <tr><td><code>R3_CONTEXT_BLOAT_OR_LOW_CACHE</code></td><td>総入力 &ge; 150k / 単一ターン &ge; 50k / 加重キャッシュ率 &lt; 40%</td><td>不要ファイル一括投入やキャッシュ失効パターンを検出</td></tr>
+            <tr><td><code>R4_OVERPROVISIONED_MODEL</code></td><td>高単価モデル（<code>opus</code>/<code>o3</code>等）を短ターン・短出力タスクに使用</td><td><code>gpt-4.1-mini</code> / <code>o3-mini</code> へ切替可能なコスト無駄を検出</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 6. Step 4: AI Advisor (Goods Pink) -->
+    <section class="card" id="step4" data-theme="pink">
+      <div class="sec-head">
+        <span class="step-num">6</span>
+        <div class="sec-title-group">
+          <span class="sub-en">AI Improvement Advisor</span>
+          <h2>AI 改善提案レポートの生成（Phase 3）</h2>
+        </div>
+      </div>
+      <p>Phase 2 が生成した <code>output/analysis-*.json</code> と、対象リポジトリの <code>.github/copilot-instructions.md</code>・<code>SKILL.md</code> 群を突き合わせ、AI 改善提案レポート（Markdown）を生成します。</p>
+
+      <h3>6-1. <code>.env</code> への分析用 LLM 接続先設定</h3>
+      <p><code>.env.example</code> を <code>.env</code>（<code>.gitignore</code> 対象）へコピーし、利用する接続先を設定します。</p>
+      <div class="code-wrap">
+        <div class="code-bar"><span>.env — OpenAI 互換 API / Azure OpenAI 設定例</span><button class="copy-btn" onclick="copyCode(this)">コピー</button></div>
+        <pre><code># 共通パス設定（ProgramData を利用する場合）
+CTA_RAW_DIR=C:\ProgramData\copilot-telemetry-advisor\raw
+CTA_DB_PATH=C:\ProgramData\copilot-telemetry-advisor\telemetry.db
+CTA_OUTPUT_DIR=.\output
+CTA_RETENTION_DAYS=90
+
+# --- パターン 1: OpenAI 互換 API（OpenAI / LiteLLM / Ollama 等）---
+CTA_LLM_PROVIDER=OpenAICompatible
+CTA_OPENAI_ENDPOINT=https://api.openai.com/v1
+CTA_OPENAI_API_KEY=sk-xxxxxxxx
+CTA_OPENAI_MODEL=gpt-4.1-mini
+
+# --- パターン 2: Azure OpenAI Service を使う場合 ---
+# CTA_LLM_PROVIDER=AzureOpenAI
+# CTA_AZURE_OPENAI_ENDPOINT=https://your-resource.openai.azure.com/
+# CTA_AZURE_OPENAI_API_KEY=xxxxxxxx
+# CTA_AZURE_OPENAI_DEPLOYMENT=gpt-4.1-mini</code></pre>
+      </div>
+
+      <h3>6-2. ドライラン確認 → AI 改善提案レポート出力</h3>
+      <div class="code-wrap">
+        <div class="code-bar"><span>PowerShell — プロンプト事前確認と改善提案レポート生成</span><button class="copy-btn" onclick="copyCode(this)">コピー</button></div>
+        <pre><code># 1. API キー不要：LLM へ投入される圧縮後プロンプトと推定トークン数を事前確認
+dotnet run --project src/CopilotTelemetryAdvisor.Cli -- advise `
+  --repo "C:\work\your-target-repo" `
+  --dry-run-prompt
+
+# 2. 本実行：週次 AI 改善提案レポート（output/advice-YYYYMMDD-HHmmss.md）を生成
+dotnet run --project src/CopilotTelemetryAdvisor.Cli -- advise `
+  --repo "C:\work\your-target-repo"</code></pre>
+      </div>
+
+      <figure class="capture">
+        <img src="images/admin-05-reports-preview.png" alt="Phase 2 サマリーと Phase 3 AI改善提案レポート出力プレビュー" onclick="openLightbox(this)">
+        <figcaption>
+          <span>キャプチャ 5: 最終成果物イメージ（左: Phase 2 週次定量サマリー MD ／ 右: Phase 3 AI 改善提案レポート MD）</span>
+          <span class="zoom-hint">&#128269; クリックで拡大</span>
+        </figcaption>
+      </figure>
+    </section>
+
+    <!-- 7. Operations & Automation (Spot Green) -->
+    <section class="card" id="ops" data-theme="green">
+      <div class="sec-head">
+        <span class="step-num">7</span>
+        <div class="sec-title-group">
+          <span class="sub-en">Weekly Operations &amp; Maintenance</span>
+          <h2>週次自動運用（タスクスケジューラ）と保守・障害対応</h2>
+        </div>
+      </div>
+
+      <div class="diagram-box">
+        <svg viewBox="0 0 920 138" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="週次運用サイクル図">
+          <defs>
+            <marker id="a3" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#91dea9"/>
+            </marker>
+          </defs>
+          <rect x="10" y="24" width="160" height="84" rx="20" fill="#f3fcf6" stroke="#91dea9" stroke-width="2"/>
+          <text x="90" y="52" text-anchor="middle" font-size="12" font-weight="700" fill="#777777">常時稼働</text>
+          <text x="90" y="72" text-anchor="middle" font-size="11" fill="#777777">CopilotOtelCollector</text>
+          <text x="90" y="90" text-anchor="middle" font-size="10" fill="#777777">自動マスク＋JSONL保存</text>
+
+          <rect x="196" y="24" width="160" height="84" rx="20" fill="#f0f9fa" stroke="#8bd0dd" stroke-width="2"/>
+          <text x="276" y="52" text-anchor="middle" font-size="12" font-weight="700" fill="#71c6d6">毎日 02:00</text>
+          <text x="276" y="72" text-anchor="middle" font-size="11" fill="#777777">cli ingest --purge-expired</text>
+          <text x="276" y="90" text-anchor="middle" font-size="10" fill="#777777">SQLite差分蓄積＋90日削除</text>
+
+          <rect x="382" y="24" width="160" height="84" rx="20" fill="#faf5fc" stroke="#cda1dc" stroke-width="2"/>
+          <text x="462" y="52" text-anchor="middle" font-size="12" font-weight="700" fill="#777777">毎週月曜 08:00</text>
+          <text x="462" y="72" text-anchor="middle" font-size="11" fill="#777777">cli analyze --days 7</text>
+          <text x="462" y="90" text-anchor="middle" font-size="10" fill="#777777">上位10%抽出＋KPI集計</text>
+
+          <rect x="568" y="24" width="154" height="84" rx="20" fill="#fdf5fa" stroke="#e383a8" stroke-width="2"/>
+          <text x="645" y="52" text-anchor="middle" font-size="12" font-weight="700" fill="#e383a8">毎週月曜 08:05</text>
+          <text x="645" y="72" text-anchor="middle" font-size="11" fill="#777777">cli advise --repo ...</text>
+          <text x="645" y="90" text-anchor="middle" font-size="10" fill="#777777">改善差分レポート生成</text>
+
+          <rect x="748" y="24" width="162" height="84" rx="20" fill="#fefcf2" stroke="#f2d36b" stroke-width="2"/>
+          <text x="829" y="52" text-anchor="middle" font-size="12" font-weight="700" fill="#777777">週次定例</text>
+          <text x="829" y="72" text-anchor="middle" font-size="11" fill="#777777">チームレビュー＆PR反映</text>
+          <text x="829" y="90" text-anchor="middle" font-size="10" fill="#777777">instructions / SKILL 更新</text>
+
+          <path d="M 170 66 L 192 66" stroke="#91dea9" stroke-width="2" marker-end="url(#a3)"/>
+          <path d="M 356 66 L 378 66" stroke="#91dea9" stroke-width="2" marker-end="url(#a3)"/>
+          <path d="M 542 66 L 564 66" stroke="#91dea9" stroke-width="2" marker-end="url(#a3)"/>
+          <path d="M 722 66 L 744 66" stroke="#91dea9" stroke-width="2" marker-end="url(#a3)"/>
+        </svg>
+        <div class="diagram-caption">図 3: 推奨の週次改善運用サイクル（Windows タスクスケジューラ連携）</div>
+      </div>
+
+      <h3>保守コマンド早見表</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>用途</th><th>コマンド（管理者 PowerShell）</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>config.yaml</code> 変更後の再検証＆反映</td><td><code>.\scripts\setup-otelcol.ps1</code> 実行後、<code>Restart-Service CopilotOtelCollector</code></td></tr>
+            <tr><td>サービスログ確認</td><td>イベントビューアー → 「Windows ログ」→「Application」で <code>CopilotOtelCollector</code> を確認</td></tr>
+            <tr><td>サービス停止・アンインストール</td><td><code>.\scripts\setup-otelcol.ps1 -UnregisterService</code></td></tr>
+            <tr><td>リリースビルド作成（定期バッチ高速化）</td><td><code>dotnet publish src/CopilotTelemetryAdvisor.Cli -c Release -o C:\ProgramData\copilot-telemetry-advisor\bin</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>トラブルシューティング</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>事象</th><th>原因と対処</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>サービスが起動直後に停止する</td><td>出力先ディレクトリが存在しないか権限不足。<code>.\scripts\setup-otelcol.ps1</code> で <code>validate</code> 結果を確認し、<code>-DataDir</code> をローカルパス（例: <code>C:\ProgramData\...</code>）へ設定してください。</td></tr>
+            <tr><td><code>test-otlp.ps1</code> が接続エラーになる</td><td><code>Get-Service CopilotOtelCollector</code> で稼働確認。別プロセスが 4318 ポートを占有していないか <code>Get-NetTCPConnection -LocalPort 4318</code> で確認してください。</td></tr>
+            <tr><td>クライアント PC から届かない（集約サーバ構成）</td><td><code>config.yaml</code> が <code>127.0.0.1:4318</code> のままか、Windows ファイアウォールで TCP 4318 が遮断されています。Step 4 の構成を確認してください。</td></tr>
+            <tr><td><code>advise</code> で API キーエラーになる</td><td>リポジトリ直下の <code>.env</code>（またはシステム環境変数）に <code>CTA_OPENAI_API_KEY</code> / <code>CTA_AZURE_OPENAI_API_KEY</code> が設定されているか確認してください（<code>--dry-run-prompt</code> は API キー不要）。</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <div class="cta-banner">
+      <p>サーバ構築と 20 項目のマスキング検証が完了したら、チームメンバーへ利用者用ガイドを案内してください。</p>
+      <a href="client-user-guide.html" class="mega-pill">利用者（クライアント）設定手順書へ進む &#8594;</a>
+    </div>
+  </main>
+</div>
+
+<a href="#top" class="page-top" aria-label="ページトップへ戻る">TOP</a>
+
+<footer>
+  <div class="footer-inner">
+    <span>Copilot Telemetry Advisor — 管理者（サーバ）導入・運用手順書</span>
+    <span>関連ドキュメント: <a href="client-user-guide.html">利用者（クライアント）導入手順書</a> ｜ <a href="../examples/README.md">サンプルデータ集</a></span>
+  </div>
+</footer>
+
+<div class="lightbox" id="lightbox" onclick="closeLightbox(event)">
+  <div class="lightbox-frame" onclick="event.stopPropagation()">
+    <button type="button" class="lightbox-close" onclick="document.getElementById('lightbox').classList.remove('open')">&#10005; とじる</button>
+    <img id="lightbox-img" src="" alt="拡大プレビュー">
+  </div>
+</div>
+
+<script>
+function copyCode(btn) {
+  const code = btn.closest('.code-wrap').querySelector('pre code').innerText;
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(code).then(() => showCopied(btn)).catch(() => fallbackCopy(code, btn));
+  } else {
+    fallbackCopy(code, btn);
+  }
+}
+function fallbackCopy(text, btn) {
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  document.body.appendChild(ta);
+  ta.select();
+  document.execCommand('copy');
+  document.body.removeChild(ta);
+  showCopied(btn);
+}
+function showCopied(btn) {
+  const orig = btn.innerText;
+  btn.innerText = 'コピー完了!';
+  setTimeout(() => { btn.innerText = orig; }, 1600);
+}
+function openLightbox(img) {
+  const lb = document.getElementById('lightbox');
+  document.getElementById('lightbox-img').src = img.src;
+  lb.classList.add('open');
+}
+function closeLightbox(e) {
+  if (e.target.id === 'lightbox') document.getElementById('lightbox').classList.remove('open');
+}
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') document.getElementById('lightbox').classList.remove('open');
+});
+</script>
+</body>
+</html>

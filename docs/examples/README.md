@@ -2,6 +2,7 @@
 
 このディレクトリには、Phase 1〜4 を通して **実際にどのようなデータが収集され、どの形式の JSON / Markdown / 単一オフライン HTML レポートが出力されるか** を確認できるサンプルファイルを一式まとめています。
 
+> **ブラウザでまとめて閲覧したい場合**: [index.html](index.html)（HTML 版サンプル出力集）または [team-report.example.html](team-report.example.html)（Phase 4 チーム共有用 HTML レポート実例）を開いてください。
 > すべてのサンプルデータはダミーの匿名化データであり、機密文字列は `[REDACTED]` に置換済みです。
 
 ---

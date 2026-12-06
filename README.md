@@ -37,6 +37,10 @@ copilot-telemetry-advisor/
 ├── otel-collector/
 │   └── config.yaml                     # OTLP HTTP 受信・マスキング・属性削除・JSONL ローテーション設定
 ├── docs/
+│   ├── guides/                         # HTML 導入・運用手順書（図解＆実キャプチャ付き）
+│   │   ├── admin-server-guide.html     # 管理者（サーバ）導入・運用手順書
+│   │   ├── client-user-guide.html      # 利用者（クライアント）導入・設定手順書
+│   │   └── images/                     # 手順書用 注釈付きキャプチャ画像一式
 │   ├── vscode-settings.example.json    # VS Code ユーザー設定テンプレート
 │   ├── copilot-cli-otel.md             # Copilot CLI 環境変数ガイド
 │   └── examples/                       # 収集 JSONL・分析 JSON・サマリー MD・AI 改善提案 MD の出力例一式
@@ -320,6 +324,15 @@ Web UI には以下の 4 画面を備えています：
 2. **Anomalies（非効率セッション一覧）**: 4 パターン（迷走ターン・ツール失敗連鎖・キャッシュ崩れ・モデル過剰選択）の種別フィルタ・ソート・クリックによる詳細画面遷移
 3. **Trace & Chat Viewer**: `invoke_agent` → `chat` → `execute_tool` の親子階層・ウォーターフォールタイムライン、ロール別（`system` / `user` / `assistant` / `tool`）色分け会話履歴（長い `system` メッセージ・ツール引数/結果はデフォルト折りたたみ展開）
 4. **Search & Advice**: `spans_fts` 全文検索（3 文字以上 `MATCH` / 2 文字以下 `LIKE` 自動フォールバック、Trace Viewer へのワンクリック遷移）＋ 生成済み AI 改善提案 Markdown の安全プレビュー
+
+---
+
+## HTML 導入手順書（図解・実キャプチャ付き）
+
+ブラウザでそのまま開けるオフライン完結型の HTML 手順書を、管理者（サーバ側）と利用者（クライアント側）に分けて用意しています。
+
+- **管理者（サーバ側）**: [docs/guides/admin-server-guide.html](docs/guides/admin-server-guide.html) — OTel Collector 導入・Windows サービス登録・20項目マスキング検証・社内集約サーバ化・SQLite 取り込み＆分析・AI 改善提案レポート生成・週次自動化
+- **利用者（クライアント側）**: [docs/guides/client-user-guide.html](docs/guides/client-user-guide.html) — プライバシー保護の仕組み・VS Code User `settings.json` 設定・Copilot CLI 環境変数設定・疎通確認・FAQ
 
 ---
 

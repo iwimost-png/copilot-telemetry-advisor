@@ -1,0 +1,1057 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>収集データ・出力レポート サンプル集 | Copilot Telemetry Advisor</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --c-bg: #ffffff;
+    --c-primary: #8bd0dd;
+    --c-dial-primary: #71c6d6;
+    --c-pagetheme-sub: #e383a8;
+    --c-sanrio-plus: #e83767;
+    --c-sanrio-plus-a: #ec7996;
+
+    --c-primary-c: #f0f9fa;
+    --c-primary-b: #e2f2f7;
+    --c-primary-a: #b5e5ef;
+    --c-surface-pink: #fdf5fa;
+    --c-surface-pink-border: #f5c6da;
+    --c-surface-gray-light: #f7f7f7;
+    --c-surface-gray: #dddddd;
+
+    --c-text-main: #777777;
+
+    --cat-cyan: #8bd0dd;
+    --cat-pink: #e383a8;
+    --cat-purple: #cda1dc;
+    --cat-yellow: #f2d36b;
+    --cat-green: #91dea9;
+    --cat-coral: #f08080;
+
+    --shadow-1: 0 2px 6px rgba(0, 0, 0, 0.06);
+    --shadow-2: 0 4px 12px rgba(0, 0, 0, 0.10);
+    --radius-card: 20px;
+    --radius-card-lg: 24px;
+    --radius-pill: 80px;
+    --radius-mega-pill: 145px;
+    --radius-outline-pill: 55px;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html { scroll-behavior: smooth; }
+
+  body {
+    font-family: "Noto Sans JP", sans-serif;
+    font-size: 15px;
+    font-weight: 400;
+    line-height: 1.8;
+    letter-spacing: 0.125em;
+    color: var(--c-text-main);
+    background: var(--c-bg);
+    font-feature-settings: normal;
+    overflow-wrap: break-word;
+    word-break: normal;
+  }
+
+  /* Full-width Pastel Hero */
+  .hero {
+    width: 100%;
+    background: linear-gradient(135deg, var(--c-primary-c) 0%, var(--c-surface-pink) 55%, #faf5fc 100%);
+    border-bottom: 3px solid var(--c-surface-pink-border);
+    padding: 36px 24px 40px;
+  }
+
+  .hero-inner {
+    max-width: 1200px;
+    margin: 0 auto;
+    background: var(--c-bg);
+    border: 1px solid var(--c-surface-pink-border);
+    border-radius: var(--radius-card-lg);
+    padding: 28px 32px;
+    box-shadow: var(--shadow-1);
+  }
+
+  .top-nav {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 16px;
+    margin-bottom: 20px;
+  }
+
+  .role-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    background: #faf5fc;
+    border: 1px solid var(--cat-purple);
+    color: #b07cc4;
+    padding: 8px 18px;
+    border-radius: var(--radius-pill);
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 1.2;
+    letter-spacing: normal;
+  }
+
+  .nav-links {
+    display: flex;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+
+  .nav-links a {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 44px;
+    padding: 8px 20px;
+    text-decoration: none;
+    font-size: 13px;
+    font-weight: 700;
+    line-height: 1.2;
+    letter-spacing: normal;
+    border-radius: var(--radius-outline-pill);
+    background: var(--c-bg);
+    color: var(--c-dial-primary);
+    border: 1px solid var(--c-primary);
+    box-shadow: var(--shadow-1);
+    transition: transform .15s, background .15s;
+  }
+
+  .nav-links a:hover { background: var(--c-primary-c); transform: translateY(-1px); }
+  .nav-links a.pink-pill { color: var(--c-pagetheme-sub); border-color: var(--c-pagetheme-sub); }
+  .nav-links a.pink-pill:hover { background: var(--c-surface-pink); }
+  .nav-links a.active {
+    border-radius: var(--radius-pill);
+    background: var(--cat-purple);
+    color: #ffffff;
+    border-color: var(--cat-purple);
+  }
+  .nav-links a.cta-coral {
+    border-radius: var(--radius-pill);
+    background: var(--cat-coral);
+    color: #ffffff;
+    border-color: var(--cat-coral);
+  }
+  .nav-links a.cta-coral:hover { background: #e67272; }
+
+  .hero-en {
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1.2;
+    letter-spacing: normal;
+    color: #b07cc4;
+    margin-bottom: 6px;
+  }
+
+  .hero h1 {
+    font-size: 24px;
+    font-weight: 700;
+    line-height: 1.28;
+    letter-spacing: 0.083em;
+    color: var(--c-text-main);
+    margin-bottom: 12px;
+  }
+
+  .hero p { max-width: 880px; margin-bottom: 16px; }
+
+  .hero-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 14px;
+    margin-top: 18px;
+  }
+
+  .mega-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 50px;
+    padding: 12px 32px;
+    border-radius: var(--radius-mega-pill);
+    background: var(--c-pagetheme-sub);
+    color: #ffffff;
+    text-decoration: none;
+    font-size: 15px;
+    font-weight: 700;
+    line-height: 1.2;
+    letter-spacing: 0.08em;
+    box-shadow: var(--shadow-1);
+    transition: transform .15s, background .15s;
+  }
+
+  .mega-pill:hover { background: var(--c-sanrio-plus-a); transform: translateY(-1px); }
+
+  .meta-pills { display: flex; flex-wrap: wrap; gap: 8px; }
+  .meta-pill {
+    display: inline-flex;
+    align-items: center;
+    background: var(--c-surface-gray-light);
+    border: 1px solid var(--c-surface-gray);
+    color: var(--c-text-main);
+    padding: 5px 14px;
+    border-radius: var(--radius-pill);
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 1.2;
+    letter-spacing: normal;
+  }
+
+  /* Layout */
+  .layout {
+    max-width: 1200px;
+    margin: 40px auto 64px;
+    padding: 0 24px;
+    display: grid;
+    grid-template-columns: 264px minmax(0, 1fr);
+    gap: 24px;
+    align-items: start;
+  }
+
+  .toc {
+    position: sticky;
+    top: 24px;
+    background: var(--c-bg);
+    border: 1px solid var(--c-surface-gray);
+    border-radius: var(--radius-card);
+    padding: 20px 16px;
+    box-shadow: var(--shadow-1);
+  }
+
+  .toc h2 {
+    font-size: 14px;
+    font-weight: 700;
+    line-height: 1.2;
+    letter-spacing: 0.083em;
+    color: #b07cc4;
+    margin-bottom: 12px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--c-surface-gray);
+  }
+
+  .toc ol { list-style: none; }
+  .toc li { margin: 4px 0; }
+  .toc a {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 44px;
+    padding: 6px 12px;
+    border-radius: var(--radius-pill);
+    text-decoration: none;
+    color: var(--c-text-main);
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 1.3;
+    letter-spacing: normal;
+    transition: background .15s;
+  }
+  .toc a:hover { background: #faf5fc; color: #b07cc4; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; }
+
+  .toc-note {
+    margin-top: 16px;
+    padding: 12px 14px;
+    background: var(--c-primary-c);
+    border-radius: 16px;
+    font-size: 12px;
+    line-height: 1.5;
+    letter-spacing: normal;
+  }
+
+  main { display: flex; flex-direction: column; gap: 40px; }
+
+  section.card {
+    --theme: var(--cat-cyan);
+    --theme-soft: #f0f9fa;
+    --theme-border: #b5e5ef;
+    --theme-label: #71c6d6;
+    --theme-badge-fg: #ffffff;
+
+    background: var(--c-bg);
+    border: 1px solid var(--c-surface-gray);
+    border-top: 6px solid var(--theme);
+    border-radius: var(--radius-card);
+    padding: 28px;
+    box-shadow: var(--shadow-1);
+  }
+
+  section.card[data-theme="cyan"] { --theme: var(--cat-cyan); --theme-soft: #f0f9fa; --theme-border: #b5e5ef; --theme-label: #71c6d6; }
+  section.card[data-theme="pink"] { --theme: var(--cat-pink); --theme-soft: #fdf5fa; --theme-border: #f5c6da; --theme-label: #e383a8; }
+  section.card[data-theme="purple"] { --theme: var(--cat-purple); --theme-soft: #faf5fc; --theme-border: #e6cef0; --theme-label: #b07cc4; }
+  section.card[data-theme="yellow"] { --theme: var(--cat-yellow); --theme-soft: #fefcf2; --theme-border: #f5e29e; --theme-label: #777777; --theme-badge-fg: #777777; }
+  section.card[data-theme="green"] { --theme: var(--cat-green); --theme-soft: #f3fcf6; --theme-border: #bfeccf; --theme-label: #5cb57a; }
+  section.card[data-theme="coral"] { --theme: var(--cat-coral); --theme-soft: #fdf5fa; --theme-border: #f6bebe; --theme-label: #e67272; }
+
+  .sec-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 16px;
+    margin-bottom: 24px;
+    padding-bottom: 16px;
+    border-bottom: 2px solid var(--theme-soft);
+  }
+
+  .sec-head-left { display: flex; align-items: center; gap: 16px; }
+
+  .step-num {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 46px;
+    height: 46px;
+    padding: 0 14px;
+    border-radius: var(--radius-pill);
+    background: var(--theme);
+    color: var(--theme-badge-fg);
+    font-weight: 700;
+    font-size: 16px;
+    line-height: 1.2;
+    letter-spacing: normal;
+    flex-shrink: 0;
+  }
+
+  .sec-title-group { display: flex; flex-direction: column; gap: 4px; }
+  .sub-en { font-size: 11px; font-weight: 700; line-height: 1.2; letter-spacing: normal; color: var(--theme-label); text-transform: uppercase; }
+  .sec-head h2 { font-size: 22.5px; font-weight: 700; line-height: 1.2; letter-spacing: 0.083em; color: var(--c-text-main); }
+
+  .outline-pill-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 40px;
+    padding: 7px 18px;
+    border-radius: var(--radius-outline-pill);
+    background: var(--c-bg);
+    color: var(--theme-label);
+    border: 1px solid var(--theme);
+    text-decoration: none;
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 1.2;
+    letter-spacing: normal;
+    box-shadow: var(--shadow-1);
+    white-space: nowrap;
+  }
+
+  .outline-pill-btn:hover { background: var(--theme-soft); }
+
+  h3 {
+    font-size: 17.55px;
+    font-weight: 700;
+    line-height: 1.2;
+    letter-spacing: 0.107em;
+    color: var(--c-text-main);
+    margin: 24px 0 12px;
+    padding-left: 12px;
+    border-left: 4px solid var(--theme);
+  }
+
+  p { margin-bottom: 16px; }
+  ul { margin: 8px 0 16px 24px; }
+  li { margin: 8px 0; }
+  a { color: var(--c-dial-primary); font-weight: 700; }
+
+  code {
+    font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+    background: var(--theme-soft);
+    border: 1px solid var(--theme-border);
+    color: var(--c-text-main);
+    padding: 2px 8px;
+    border-radius: 10px;
+    font-size: 13px;
+    letter-spacing: normal;
+  }
+
+  /* Summary Cards Grid */
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+    gap: 16px;
+    margin: 16px 0 24px;
+  }
+
+  .kpi-card {
+    background: var(--theme-soft);
+    border: 1px solid var(--theme-border);
+    border-radius: var(--radius-card);
+    padding: 16px;
+    box-shadow: var(--shadow-1);
+  }
+
+  .kpi-label { font-size: 12px; font-weight: 700; line-height: 1.2; letter-spacing: normal; color: var(--theme-label); }
+  .kpi-val { font-size: 22px; font-weight: 700; line-height: 1.3; letter-spacing: normal; margin-top: 6px; color: var(--c-text-main); }
+
+  /* Tables */
+  .table-wrap {
+    overflow-x: auto;
+    border: 1px solid var(--c-surface-gray);
+    border-radius: var(--radius-card);
+    margin: 16px 0 24px;
+    box-shadow: var(--shadow-1);
+  }
+
+  table { width: 100%; border-collapse: collapse; font-size: 14px; line-height: 1.6; letter-spacing: 0.04em; }
+  th, td { border-bottom: 1px solid var(--c-surface-gray); border-right: 1px solid var(--c-surface-gray); padding: 12px 14px; text-align: left; vertical-align: top; }
+  th:last-child, td:last-child { border-right: none; }
+  tr:last-child td { border-bottom: none; }
+  th { background: var(--theme-soft); font-weight: 700; color: var(--c-text-main); white-space: nowrap; }
+  tr:nth-child(even) td { background: var(--c-surface-gray-light); }
+  td.num, th.num { text-align: right; }
+
+  .table-compact table { font-size: 13px; letter-spacing: 0.01em; }
+  .table-compact th, .table-compact td { padding: 10px 10px; }
+  .table-compact th { white-space: normal; line-height: 1.35; }
+  .table-compact td code { white-space: nowrap; }
+
+  /* Code Blocks & Previews */
+  .code-wrap {
+    margin: 16px 0 24px;
+    border-radius: var(--radius-card);
+    overflow: hidden;
+    border: 1px solid var(--theme-border);
+    background: var(--c-surface-gray-light);
+    box-shadow: var(--shadow-1);
+  }
+
+  .code-bar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 10px 18px;
+    background: var(--theme-soft);
+    border-bottom: 1px solid var(--theme-border);
+    color: var(--c-text-main);
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 1.2;
+    letter-spacing: normal;
+    gap: 12px;
+  }
+
+  .copy-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 36px;
+    padding: 6px 16px;
+    background: var(--c-bg);
+    color: var(--c-dial-primary);
+    border: 1px solid var(--c-primary);
+    border-radius: var(--radius-outline-pill);
+    font-family: "Noto Sans JP", sans-serif;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: normal;
+    cursor: pointer;
+    box-shadow: var(--shadow-1);
+    flex-shrink: 0;
+  }
+
+  .copy-btn:hover { background: var(--c-primary); color: #ffffff; }
+
+  .code-wrap pre {
+    padding: 16px 20px;
+    overflow-x: auto;
+    color: var(--c-text-main);
+    font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+    font-size: 13px;
+    line-height: 1.6;
+    letter-spacing: normal;
+  }
+
+  .code-wrap pre.wrap-lines {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .code-wrap pre code { background: none; border: none; color: inherit; padding: 0; font-size: inherit; }
+
+  .diff-add {
+    display: block;
+    background: #f3fcf6;
+    border-left: 3px solid var(--cat-green);
+    padding: 1px 6px;
+    font-weight: 700;
+  }
+
+  /* Diagrams & Captures */
+  .diagram-box {
+    background: var(--c-bg);
+    border: 1px solid var(--theme-border);
+    border-radius: var(--radius-card);
+    padding: 18px;
+    margin: 16px 0 24px;
+    overflow-x: auto;
+    box-shadow: var(--shadow-1);
+  }
+  .diagram-box svg { display: block; margin: 0 auto; max-width: 100%; height: auto; font-family: "Noto Sans JP", sans-serif; letter-spacing: normal; }
+  .diagram-caption { text-align: center; font-size: 12px; font-weight: 700; line-height: 1.3; letter-spacing: normal; color: var(--c-text-main); margin-top: 12px; }
+
+  figure.capture {
+    margin: 18px 0 24px;
+    border: 1px solid var(--theme-border);
+    border-radius: var(--radius-card);
+    overflow: hidden;
+    background: var(--c-bg);
+    box-shadow: var(--shadow-1);
+  }
+  figure.capture img { display: block; width: 100%; height: auto; cursor: zoom-in; }
+  figure.capture figcaption {
+    background: var(--theme-soft);
+    color: var(--c-text-main);
+    padding: 12px 18px;
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 1.4;
+    letter-spacing: normal;
+    border-top: 1px solid var(--theme-border);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+  }
+  .zoom-hint {
+    display: inline-flex; align-items: center; padding: 5px 14px;
+    background: var(--c-bg); color: var(--theme-label); border: 1px solid var(--theme);
+    border-radius: var(--radius-outline-pill); font-size: 11px; font-weight: 700;
+    line-height: 1.2; letter-spacing: normal; box-shadow: var(--shadow-1); white-space: nowrap;
+  }
+
+  .callout {
+    border-radius: var(--radius-card);
+    padding: 16px 20px;
+    margin: 16px 0 20px;
+    background: var(--theme-soft);
+    border: 1px solid var(--theme-border);
+    border-left: 6px solid var(--theme);
+    box-shadow: var(--shadow-1);
+  }
+
+  .pill-tag {
+    display: inline-flex;
+    align-items: center;
+    padding: 3px 12px;
+    border-radius: var(--radius-pill);
+    background: var(--theme);
+    color: var(--theme-badge-fg);
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1.2;
+    letter-spacing: normal;
+    margin-right: 6px;
+  }
+
+  details.expand {
+    border: 1px solid var(--theme-border);
+    border-radius: var(--radius-card);
+    padding: 14px 18px;
+    margin: 14px 0;
+    background: var(--theme-soft);
+    box-shadow: var(--shadow-1);
+  }
+  details.expand summary {
+    font-weight: 700;
+    cursor: pointer;
+    color: var(--c-text-main);
+    line-height: 1.4;
+    letter-spacing: 0.05em;
+  }
+  details.expand .expand-body { margin-top: 14px; }
+
+  /* Lightbox */
+  .lightbox {
+    display: none;
+    position: fixed;
+    inset: 0;
+    background: rgba(240, 249, 250, 0.92);
+    z-index: 9999;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+    cursor: zoom-out;
+  }
+  .lightbox.open { display: flex; }
+  .lightbox-frame {
+    background: var(--c-bg); border: 2px solid var(--c-primary); border-radius: var(--radius-card-lg);
+    padding: 12px; box-shadow: var(--shadow-2); max-width: 94vw; max-height: 90vh;
+    display: flex; flex-direction: column; align-items: flex-end; gap: 10px;
+  }
+  .lightbox img { max-width: 90vw; max-height: 80vh; border-radius: 14px; display: block; }
+  .lightbox-close {
+    background: var(--c-pagetheme-sub); color: #ffffff; border: none; border-radius: var(--radius-pill);
+    padding: 8px 20px; font-family: "Noto Sans JP", sans-serif; font-size: 12px; font-weight: 700; cursor: pointer;
+  }
+
+  /* Page Top Button */
+  .page-top {
+    position: fixed; right: 24px; bottom: 24px; width: 56px; height: 56px;
+    border-radius: 300px; background: var(--c-primary); color: var(--c-text-main);
+    display: flex; align-items: center; justify-content: center; text-decoration: none;
+    font-size: 12px; font-weight: 700; line-height: 1.1; letter-spacing: normal;
+    box-shadow: var(--shadow-2); z-index: 500;
+  }
+  .page-top:hover { background: var(--c-primary-a); }
+
+  footer {
+    width: 100%;
+    background: #faf5fc;
+    border-top: 2px solid #e6cef0;
+    padding: 24px;
+  }
+  .footer-inner {
+    max-width: 1200px; margin: 0 auto; font-size: 12px; line-height: 1.5; letter-spacing: normal;
+    display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px;
+  }
+
+  @media (max-width: 1023px) {
+    .layout { grid-template-columns: 1fr; }
+    .toc { position: static; }
+  }
+  @media (max-width: 767px) {
+    .hero-inner { padding: 20px; }
+    .hero h1 { font-size: 21px; }
+    .sec-head h2 { font-size: 20.5px; }
+    body { font-size: 14px; }
+    .nav-links { width: 100%; }
+    .nav-links a, .mega-pill { width: 100%; }
+  }
+  @media print {
+    .toc, .copy-btn, .zoom-hint, .nav-links, .page-top { display: none !important; }
+    .layout { display: block; max-width: 100%; padding: 0; }
+    section.card { box-shadow: none; break-inside: avoid; margin-bottom: 20px; }
+  }
+</style>
+</head>
+<body id="top">
+
+<header class="hero">
+  <div class="hero-inner">
+    <div class="top-nav">
+      <span class="role-badge">&#128202; Phase 1〜4 サンプル出力ギャラリー</span>
+      <nav class="nav-links">
+        <a href="../guides/admin-server-guide.html">管理者（サーバ）手順書</a>
+        <a href="../guides/client-user-guide.html" class="pink-pill">利用者（クライアント）手順書</a>
+        <a href="index.html" class="active">サンプル出力集 (HTML)</a>
+        <a href="team-report.example.html" class="cta-coral">HTML レポート実例を開く</a>
+      </nav>
+    </div>
+    <div class="hero-en">SAMPLE DATA &amp; OUTPUT REPORTS GALLERY</div>
+    <h1>収集データ・出力レポート サンプル集（HTML）</h1>
+    <p>Phase 1（収集・マスキング）から Phase 4（チーム共有 HTML レポート）まで、実際にどのようなデータが保存され、どの形式のレポートが出力されるかをブラウザ上でそのまま確認できます。すべてのデータはダミーの匿名化サンプルです。</p>
+    <div class="meta-pills">
+      <span class="meta-pill">サンプル規模: 10 セッション / 46 スパン</span>
+      <span class="meta-pill">集計ルール: chat スパン限定＋加重キャッシュ率</span>
+      <span class="meta-pill">機密保護: [REDACTED] マスキング済み</span>
+    </div>
+    <div class="hero-actions">
+      <a href="team-report.example.html" class="mega-pill">Phase 4 チーム共有 HTML レポート実例を見る &#8594;</a>
+    </div>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="toc">
+    <h2>もくじ / SAMPLES</h2>
+    <ol>
+      <li><a href="#overview"><span class="dot" style="background:var(--cat-cyan);"></span>0. 出力パイプライン一覧</a></li>
+      <li><a href="#phase4-html"><span class="dot" style="background:var(--cat-coral);"></span>1. Phase 4: チーム共有 HTML レポート</a></li>
+      <li><a href="#phase3-advice"><span class="dot" style="background:var(--cat-pink);"></span>2. Phase 3: AI 改善提案レポート</a></li>
+      <li><a href="#phase2-summary"><span class="dot" style="background:var(--cat-purple);"></span>3. Phase 2: 週次サマリー &amp; JSON</a></li>
+      <li><a href="#phase1-jsonl"><span class="dot" style="background:var(--cat-green);"></span>4. Phase 1: 浄化済み OTLP JSONL</a></li>
+      <li><a href="#reproduce"><span class="dot" style="background:var(--cat-yellow);"></span>5. 手元でサンプルを再現実行</a></li>
+    </ol>
+    <div class="toc-note">
+      <strong>&#128161; 補足</strong><br>
+      各セクションの「元ファイルを開く」から生の JSON / JSONL / MD も確認できます。
+    </div>
+  </aside>
+
+  <main>
+    <!-- 0. Pipeline Overview -->
+    <section class="card" id="overview" data-theme="cyan">
+      <div class="sec-head">
+        <div class="sec-head-left">
+          <span class="step-num">0</span>
+          <div class="sec-title-group">
+            <span class="sub-en">End-to-End Sample Flow</span>
+            <h2>Phase 1〜4 出力パイプライン全体像</h2>
+          </div>
+        </div>
+      </div>
+
+      <div class="diagram-box">
+        <svg viewBox="0 0 940 160" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="サンプルデータ生成フロー図">
+          <defs>
+            <marker id="sa" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#8bd0dd"/>
+            </marker>
+          </defs>
+          <rect x="8" y="20" width="196" height="114" rx="18" fill="#f3fcf6" stroke="#91dea9" stroke-width="2"/>
+          <text x="106" y="46" text-anchor="middle" font-size="11.5" font-weight="700" fill="#5cb57a">Phase 1: 収集・浄化</text>
+          <text x="106" y="70" text-anchor="middle" font-size="12" font-weight="700" fill="#777777">traces.example.jsonl</text>
+          <text x="106" y="92" text-anchor="middle" font-size="10" fill="#777777">10セッション / 46スパン</text>
+          <text x="106" y="110" text-anchor="middle" font-size="10" fill="#777777">[REDACTED] マスク済</text>
+
+          <rect x="234" y="20" width="210" height="114" rx="18" fill="#faf5fc" stroke="#cda1dc" stroke-width="2"/>
+          <text x="339" y="46" text-anchor="middle" font-size="11.5" font-weight="700" fill="#b07cc4">Phase 2: 抽出・集計</text>
+          <text x="339" y="70" text-anchor="middle" font-size="12" font-weight="700" fill="#777777">analysis.example.json</text>
+          <text x="339" y="90" text-anchor="middle" font-size="12" font-weight="700" fill="#777777">summary.example.md</text>
+          <text x="339" y="112" text-anchor="middle" font-size="10" fill="#777777">chat限定 / 4ルール抽出</text>
+
+          <rect x="474" y="20" width="210" height="114" rx="18" fill="#fdf5fa" stroke="#e383a8" stroke-width="2"/>
+          <text x="579" y="46" text-anchor="middle" font-size="11.5" font-weight="700" fill="#e383a8">Phase 3: AI 改善提案</text>
+          <text x="579" y="70" text-anchor="middle" font-size="12" font-weight="700" fill="#777777">advice.example.md</text>
+          <text x="579" y="92" text-anchor="middle" font-size="10" fill="#777777">instructions差分 / 新規Skill</text>
+          <text x="579" y="110" text-anchor="middle" font-size="10" fill="#777777">モデル使い分け表・P0/P1</text>
+
+          <rect x="714" y="20" width="218" height="114" rx="18" fill="#fdf5fa" stroke="#f08080" stroke-width="2"/>
+          <text x="823" y="46" text-anchor="middle" font-size="11.5" font-weight="700" fill="#e67272">Phase 4: チーム共有 HTML</text>
+          <text x="823" y="70" text-anchor="middle" font-size="11.5" font-weight="700" fill="#777777">team-report.example.html</text>
+          <text x="823" y="92" text-anchor="middle" font-size="10" fill="#777777">Chart.js 同梱・オフライン単一</text>
+          <text x="823" y="110" text-anchor="middle" font-size="10" fill="#777777">会話本文・個人識別なし</text>
+
+          <path d="M 204 77 L 230 77" stroke="#8bd0dd" stroke-width="2" marker-end="url(#sa)"/>
+          <path d="M 444 77 L 470 77" stroke="#8bd0dd" stroke-width="2" marker-end="url(#sa)"/>
+          <path d="M 684 77 L 710 77" stroke="#8bd0dd" stroke-width="2" marker-end="url(#sa)"/>
+        </svg>
+        <div class="diagram-caption">図 1: サンプルファイル一式の生成関係</div>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>段階</th><th>ファイル名</th><th>生成コマンド</th><th>このページ内の確認先</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>Phase 1</td><td><code>traces.example.jsonl</code></td><td><code>otelcol-contrib</code></td><td><a href="#phase1-jsonl">セクション 4</a>（または <a href="traces.example.jsonl">生ファイル</a>）</td></tr>
+            <tr><td>Phase 2</td><td><code>analysis.example.json</code></td><td><code>cli analyze</code></td><td><a href="#phase2-summary">セクション 3</a>（または <a href="analysis.example.json">生 JSON</a>）</td></tr>
+            <tr><td>Phase 2</td><td><code>summary.example.md</code></td><td><code>cli analyze</code></td><td><a href="#phase2-summary">セクション 3</a>（HTML 整形表示）</td></tr>
+            <tr><td>Phase 3</td><td><code>advice.example.md</code></td><td><code>cli advise</code></td><td><a href="#phase3-advice">セクション 2</a>（HTML 整形表示）</td></tr>
+            <tr><td>Phase 4</td><td><code>team-report.example.html</code></td><td><code>cli report</code></td><td><a href="team-report.example.html"><strong>単一 HTML を直接開く</strong></a> / <a href="#phase4-html">セクション 1</a></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 1. Phase 4: Team Report HTML (Coral) -->
+    <section class="card" id="phase4-html" data-theme="coral">
+      <div class="sec-head">
+        <div class="sec-head-left">
+          <span class="step-num">1</span>
+          <div class="sec-title-group">
+            <span class="sub-en">Phase 4 — Offline Single HTML Report</span>
+            <h2>チーム共有用・単一オフライン HTML レポート実例</h2>
+          </div>
+        </div>
+        <a href="team-report.example.html" class="outline-pill-btn">HTML レポート実例を全画面で開く &#8594;</a>
+      </div>
+      <p>Phase 4 の <code>cli report</code>（または <code>--html-out</code>）が出力する、チーム共有用の完全オフライン HTML レポートです。<code>Chart.js</code>（MIT）を内部に同梱しているため CDN 不要で動作し、<strong>チャット本文・ツール引数・個別セッション ID は一切出力されません</strong>。</p>
+
+      <figure class="capture">
+        <img src="../guides/images/admin-06-team-report-html.png" alt="team-report.example.html プレビュー" onclick="openLightbox(this)">
+        <figcaption>
+          <span>実例プレビュー: <code>team-report.example.html</code>（KPI・モデル別日次推移グラフ・加重キャッシュ率・非効率4パターン・AI改善提案統合）</span>
+          <span class="zoom-hint">&#128269; クリックで拡大</span>
+        </figcaption>
+      </figure>
+    </section>
+
+    <!-- 2. Phase 3: Advice Report (Pink) -->
+    <section class="card" id="phase3-advice" data-theme="pink">
+      <div class="sec-head">
+        <div class="sec-head-left">
+          <span class="step-num">2</span>
+          <div class="sec-title-group">
+            <span class="sub-en">Phase 3 — AI Improvement Advice Preview</span>
+            <h2>AI 改善提案レポート出力例（<code>advice.example.md</code> の整形表示）</h2>
+          </div>
+        </div>
+        <a href="advice.example.md" class="outline-pill-btn">元の .md ファイル</a>
+      </div>
+
+      <div class="callout">
+        <span class="pill-tag">使用 LLM</span> <code>OpenAICompatible / gpt-4.1-mini</code> ｜ 消費: input=2,486, output=1,620 tokens ｜ 対象: 全 10 セッション中ルール抽出 3 件
+      </div>
+
+      <h3>1. エグゼクティブサマリー（ボトルネック Top 3）</h3>
+      <ul>
+        <li><strong>大量ファイル一括投入によるコンテキスト肥大とキャッシュ効率急落（P0）</strong>: <code>sess-20261201-legacy-migration</code> だけで全体入力の <strong>45.1%（182,000 / 403,700 tokens）</strong> を消費し、加重キャッシュヒット率が <strong>18.68%</strong> まで低下。</li>
+        <li><strong>DI 登録漏れ・テスト設定不足による <code>run_in_terminal</code> 連続失敗（P0）</strong>: <code>sess-20261201-auth-refactor</code> で 9 ターン・4 連続実行中 3 回エラー（エラー率 33.33%）。</li>
+        <li><strong>改行差異による <code>apply_patch</code> 100% 失敗と軽量タスクの高単価モデル過剰投入（P1）</strong>: <code>sess-20261202-typo-fix</code> の README typo 修正（出力 140 tok）に <code>claude-opus-4</code> を使用。</li>
+      </ul>
+
+      <h3>2. <code>.github/copilot-instructions.md</code> 差分提案</h3>
+      <div class="code-wrap">
+        <div class="code-bar"><span>提案差分（そのまま PR に反映可能な diff 形式）</span><button class="copy-btn" onclick="copyCode(this)">コピー</button></div>
+        <pre><code> ## Build &amp; Test
+ - ビルドおよびテストは `dotnet test` を使用する。
+<span class="diff-add">+- **テスト実行前チェックリスト**（`sess-20261201-auth-refactor` の連続失敗対策）:</span>
+<span class="diff-add">+  - 新規インターフェース／サービスを追加した場合、必ず DI 登録を同時に更新すること。</span>
+<span class="diff-add">+  - 認証テスト（`tests/Auth.Tests.csproj`）は `appsettings.Test.json` の存在を先に確認すること。</span>
+<span class="diff-add">+## Editing &amp; Patch Hygiene</span>
+<span class="diff-add">+  - `src/Legacy/` 配下を編集する際は対象行周辺を読み直し、最小差分で編集すること。</span>
+<span class="diff-add">+## Context &amp; Session Sizing</span>
+<span class="diff-add">+  - 20 ファイル以上を一括投入せず、「1 コントローラ／1 機能スライス ＝ 1 セッション」を原則とすること。</span></code></pre>
+      </div>
+
+      <h3>3. 新規 Skill / Prompt File 候補 &amp; 推奨モデル使い分け表</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>タスク種別</th><th>推奨モデル（区分）</th><th>非推奨例（今回実測）</th><th>根拠</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>Typo 修正・PR 要約・コミット文・簡易正規表現</td><td><code>gpt-4.1-mini</code> / <code>o3-mini</code>（light）</td><td><code>claude-opus-4</code>（<code>sess-20261202-typo-fix</code>）</td><td><code>gpt-4.1-mini</code> 81.76% / <code>o3-mini</code> 80.00% の高キャッシュ率</td></tr>
+            <tr><td>通常機能実装・単体テスト追加・SQL 設計</td><td><code>claude-sonnet-4</code> / <code>gpt-4.1</code>（standard）</td><td>高単価モデルの常用</td><td>通常セッションで <code>gpt-4.1</code> 84.71% を達成</td></tr>
+            <tr><td>複雑な設計判断・横断的アーキテクチャ変更</td><td><code>claude-opus-4</code> / <code>o3</code>（high）</td><td>1〜2 ターンの単純編集</td><td>深い推論が必要な場面のみ限定使用</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <ul>
+        <li>新規 Skill 候補: <code>.github/skills/dotnet-di-and-test-preflight/SKILL.md</code> / <code>.github/skills/legacy-controller-migration/SKILL.md</code></li>
+        <li>新規 Prompt 候補: <code>.github/prompts/quick-doc-fix.prompt.md</code>（推奨モデル: <code>gpt-4.1-mini</code>）</li>
+      </ul>
+    </section>
+
+    <!-- 3. Phase 2: Weekly Summary & Analysis JSON (Purple) -->
+    <section class="card" id="phase2-summary" data-theme="purple">
+      <div class="sec-head">
+        <div class="sec-head-left">
+          <span class="step-num">3</span>
+          <div class="sec-title-group">
+            <span class="sub-en">Phase 2 — Weekly Summary &amp; Analysis JSON</span>
+            <h2>週次定量サマリー &amp; ルール抽出結果（<code>summary.example.md</code> / <code>analysis.example.json</code>）</h2>
+          </div>
+        </div>
+        <a href="analysis.example.json" class="outline-pill-btn">元 JSON を開く</a>
+      </div>
+
+      <div class="kpi-grid">
+        <div class="kpi-card"><div class="kpi-label">総セッション数</div><div class="kpi-val">10</div></div>
+        <div class="kpi-card"><div class="kpi-label">総 chat ターン数</div><div class="kpi-val">25</div></div>
+        <div class="kpi-card"><div class="kpi-label">総入力トークン</div><div class="kpi-val">403,700</div></div>
+        <div class="kpi-card"><div class="kpi-label">加重キャッシュヒット率</div><div class="kpi-val">49.46%</div></div>
+      </div>
+
+      <h3>モデル別利用状況（<code>gen_ai.operation.name == "chat"</code> 限定集計）</h3>
+      <div class="table-wrap table-compact">
+        <table>
+          <thead>
+            <tr><th>モデル</th><th>区分</th><th class="num">ターン数</th><th class="num">セッション</th><th class="num">入力<br>トークン</th><th class="num">出力<br>トークン</th><th class="num">キャッシュ<br>読込</th><th class="num">加重<br>キャッシュ率</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>claude-sonnet-4</code></td><td>standard</td><td class="num">16</td><td class="num">4</td><td class="num">335,500</td><td class="num">9,170</td><td class="num">146,188</td><td class="num">43.57%</td></tr>
+            <tr><td><code>gpt-4.1</code></td><td>standard</td><td class="num">4</td><td class="num">2</td><td class="num">42,500</td><td class="num">2,150</td><td class="num">36,000</td><td class="num">84.71%</td></tr>
+            <tr><td><code>gpt-4.1-mini</code></td><td>light</td><td class="num">3</td><td class="num">2</td><td class="num">17,000</td><td class="num">860</td><td class="num">13,900</td><td class="num">81.76%</td></tr>
+            <tr><td><code>o3-mini</code></td><td>light</td><td class="num">1</td><td class="num">1</td><td class="num">4,500</td><td class="num">310</td><td class="num">3,600</td><td class="num">80.00%</td></tr>
+            <tr><td><code>claude-opus-4</code></td><td>high</td><td class="num">1</td><td class="num">1</td><td class="num">4,200</td><td class="num">140</td><td class="num">0</td><td class="num">0.00%</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>ルールベースで抽出された非効率セッション（上位 3 件）</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>#</th><th>セッション ID</th><th class="num">スコア</th><th>モデル</th><th>該当ルールと根拠</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>1</td><td><code>sess-20261201-auth-refactor</code></td><td class="num"><strong>73</strong></td><td><code>claude-sonnet-4</code></td><td><code>R1_HIGH_TURN_COUNT</code> (+28: 9ターン) ＋ <code>R2_TOOL_FAILURE_CHAIN</code> (+45: <code>run_in_terminal</code> 4連続実行 / 3連続エラー)</td></tr>
+            <tr><td>2</td><td><code>sess-20261201-legacy-migration</code></td><td class="num"><strong>65</strong></td><td><code>claude-sonnet-4</code></td><td><code>R2_TOOL_FAILURE_CHAIN</code> (+25: <code>apply_patch</code> 2連続エラー) ＋ <code>R3_CONTEXT_BLOAT_OR_LOW_CACHE</code> (+40: 入力 182,000 / キャッシュ率 18.7%)</td></tr>
+            <tr><td>3</td><td><code>sess-20261202-typo-fix</code></td><td class="num"><strong>35</strong></td><td><code>claude-opus-4</code></td><td><code>R4_OVERPROVISIONED_MODEL</code> (+35: 1ターン・ツール0回・出力140 tokens に高単価モデルを使用)</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <details class="expand">
+        <summary>analysis.example.json の構造イメージ（クリックで展開）</summary>
+        <div class="expand-body">
+          <div class="code-wrap">
+            <div class="code-bar"><span>analysis.example.json 抜粋</span><button class="copy-btn" onclick="copyCode(this)">コピー</button></div>
+            <pre><code>{
+  "fromUtc": "2026-12-01T00:00:00.000Z",
+  "toUtc": "2026-12-04T00:00:00.000Z",
+  "overall": {
+    "totalSessions": 10,
+    "totalChatTurns": 25,
+    "totalInputTokens": 403700,
+    "totalOutputTokens": 12630,
+    "totalCacheReadInputTokens": 199688,
+    "weightedCacheHitRatePct": 49.46
+  },
+  "selection": {
+    "analyzedSessions": 10,
+    "flaggedSessions": 3,
+    "selectedSessions": 3,
+    "configuredTopPercent": 30
+  }
+}</code></pre>
+          </div>
+        </div>
+      </details>
+    </section>
+
+    <!-- 4. Phase 1: Sanitized JSONL (Green) -->
+    <section class="card" id="phase1-jsonl" data-theme="green">
+      <div class="sec-head">
+        <div class="sec-head-left">
+          <span class="step-num">4</span>
+          <div class="sec-title-group">
+            <span class="sub-en">Phase 1 — Sanitized OTLP JSONL</span>
+            <h2>浄化済み収集ログ例（<code>traces.example.jsonl</code>）</h2>
+          </div>
+        </div>
+        <a href="traces.example.jsonl" class="outline-pill-btn">元 JSONL を開く</a>
+      </div>
+      <p>OTel Collector Contrib が受信し、<code>[REDACTED]</code> マスキングおよび <code>gen_ai.tool.definitions</code> 削除を完了した状態で保存される生ログ形式です。親スパン <code>invoke_agent</code> と子スパン <code>chat</code> / <code>execute_tool</code> の階層を持ちます。</p>
+
+      <div class="code-wrap">
+        <div class="code-bar"><span>traces.example.jsonl（1 行目＝sess-20261201-auth-refactor を読みやすく整形した抜粋）</span><button class="copy-btn" onclick="copyCode(this)">コピー</button></div>
+        <pre class="wrap-lines"><code>{
+  "resource": { "service.name": "github.copilot.chat", "service.version": "0.28.0" },
+  "spans": [
+    {
+      "name": "invoke_agent",
+      "attributes": {
+        "gen_ai.operation.name": "invoke_agent",
+        "gen_ai.conversation.id": "sess-20261201-auth-refactor",
+        "gen_ai.usage.input_tokens": 99000
+      }
+    },
+    {
+      "name": "chat claude-sonnet-4",
+      "attributes": {
+        "gen_ai.operation.name": "chat",
+        "gen_ai.request.model": "claude-sonnet-4",
+        "gen_ai.usage.input_tokens": 8600,
+        "gen_ai.usage.cache_read.input_tokens": 0,
+        "gen_ai.input.messages": "[{\"role\":\"user\",\"content\":\"AuthService のトークン検証をリファクタして。テスト用ヘッダ Authorization: Bearer [REDACTED] と PAT [REDACTED] はモックに置き換えて\"}]"
+      }
+    },
+    {
+      "name": "execute_tool run_in_terminal",
+      "attributes": {
+        "gen_ai.operation.name": "execute_tool",
+        "gen_ai.tool.name": "run_in_terminal",
+        "gen_ai.tool.call.arguments": "{\"command\":\"dotnet test tests/Auth.Tests.csproj\"}",
+        "gen_ai.tool.call.result": "System.InvalidOperationException: Unable to resolve service for type ITokenClock"
+      },
+      "status": { "code": 2, "message": "Command exited with code 1" }
+    }
+  ]
+}</code></pre>
+      </div>
+    </section>
+
+    <!-- 5. Reproduce Locally (Yellow) -->
+    <section class="card" id="reproduce" data-theme="yellow">
+      <div class="sec-head">
+        <div class="sec-head-left">
+          <span class="step-num">5</span>
+          <div class="sec-title-group">
+            <span class="sub-en">Try Locally</span>
+            <h2>手元の一時フォルダでサンプルを再現実行する</h2>
+          </div>
+        </div>
+      </div>
+      <p>テスト用の一時ディレクトリ（<code>%TEMP%\cta-demo</code>）を使うため、本番の <code>data/</code> や SQLite DB を汚さずに Phase 2〜4 の全コマンドを体験できます。</p>
+
+      <div class="code-wrap">
+        <div class="code-bar"><span>PowerShell — サンプル一式の再現実行コマンド</span><button class="copy-btn" onclick="copyCode(this)">コピー</button></div>
+        <pre><code># 1. 一時ディレクトリにサンプル JSONL を配置
+$tmp = "$env:TEMP\cta-demo"
+New-Item -ItemType Directory -Force -Path "$tmp\raw", "$tmp\out" | Out-Null
+Copy-Item .\docs\examples\traces.example.jsonl "$tmp\raw\traces.jsonl"
+
+# 2. Phase 2: 取り込み・分析・日本語全文検索
+dotnet run --project src/CopilotTelemetryAdvisor.Cli -- ingest `
+  --raw-dir "$tmp\raw" --db "$tmp\demo.db"
+
+dotnet run --project src/CopilotTelemetryAdvisor.Cli -- analyze `
+  --from 2026-12-01 --to 2026-12-03 --top-percent 30 `
+  --db "$tmp\demo.db" --out-dir "$tmp\out"
+
+dotnet run --project src/CopilotTelemetryAdvisor.Cli -- search `
+  --query "トークン検証" --db "$tmp\demo.db"
+
+# 3. Phase 3: API キー不要で LLM 投入プロンプトを事前確認
+dotnet run --project src/CopilotTelemetryAdvisor.Cli -- advise `
+  --repo . --out-dir "$tmp\out" --dry-run-prompt
+
+# 4. Phase 4: 単一オフライン HTML レポート生成 / ローカル Web UI 起動
+dotnet run --project src/CopilotTelemetryAdvisor.Cli -- report `
+  --db "$tmp\demo.db" --from 2026-12-01 --to 2026-12-03 `
+  --advice .\docs\examples\advice.example.md `
+  --out "$tmp\out\team-report.html"
+
+dotnet run --project src/CopilotTelemetryAdvisor.Cli -- serve `
+  --db "$tmp\demo.db" --reports-dir .\docs\examples --port 5000 --open</code></pre>
+      </div>
+    </section>
+  </main>
+</div>
+
+<a href="#top" class="page-top" aria-label="ページトップへ戻る">TOP</a>
+
+<footer>
+  <div class="footer-inner">
+    <span>Copilot Telemetry Advisor — 収集データ・出力レポート サンプル集</span>
+    <span>関連ページ: <a href="../guides/admin-server-guide.html">管理者（サーバ）手順書</a> ｜ <a href="../guides/client-user-guide.html">利用者（クライアント）手順書</a> ｜ <a href="team-report.example.html">HTML レポート実例</a></span>
+  </div>
+</footer>
+
+<div class="lightbox" id="lightbox" onclick="closeLightbox(event)">
+  <div class="lightbox-frame" onclick="event.stopPropagation()">
+    <button type="button" class="lightbox-close" onclick="document.getElementById('lightbox').classList.remove('open')">&#10005; とじる</button>
+    <img id="lightbox-img" src="" alt="拡大プレビュー">
+  </div>
+</div>
+
+<script>
+function copyCode(btn) {
+  const code = btn.closest('.code-wrap').querySelector('pre code').innerText;
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(code).then(() => showCopied(btn)).catch(() => fallbackCopy(code, btn));
+  } else {
+    fallbackCopy(code, btn);
+  }
+}
+function fallbackCopy(text, btn) {
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  document.body.appendChild(ta);
+  ta.select();
+  document.execCommand('copy');
+  document.body.removeChild(ta);
+  showCopied(btn);
+}
+function showCopied(btn) {
+  const orig = btn.innerText;
+  btn.innerText = 'コピー完了!';
+  setTimeout(() => { btn.innerText = orig; }, 1600);
+}
+function openLightbox(img) {
+  const lb = document.getElementById('lightbox');
+  document.getElementById('lightbox-img').src = img.src;
+  lb.classList.add('open');
+}
+function closeLightbox(e) {
+  if (e.target.id === 'lightbox') document.getElementById('lightbox').classList.remove('open');
+}
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') document.getElementById('lightbox').classList.remove('open');
+});
+</script>
+</body>
+</html>

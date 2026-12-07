@@ -9,14 +9,7 @@ if not exist "%PS_SCRIPT%" (
     exit /b 1
 )
 
-set "PAUSE_ARG=-PauseOnExit"
-set "RAW_ARGS=%*"
-if defined RAW_ARGS (
-    echo %RAW_ARGS% | findstr /I /C:"-NoPause" >nul
-    if not errorlevel 1 set "PAUSE_ARG="
-)
-
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%PS_SCRIPT%" %PAUSE_ARG% %*
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%PS_SCRIPT%" -PauseOnExit %*
 set "EXIT_CODE=%ERRORLEVEL%"
 
 popd >nul 2>&1

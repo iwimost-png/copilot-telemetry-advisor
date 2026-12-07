@@ -361,11 +361,10 @@ public static class CopilotClientHelpers {
                 break;
             }
 
-            // Detect line comment on the same line as last token (if any) by inspecting just before closeBrace without breaking comments
-            // Safely check the clean version before closeBrace:
-            string beforeClose = StripJsoncForValidation(cur.Substring(openBrace + 1, closeBrace - openBrace - 1)).TrimEnd();
-            bool hasExistingProps = beforeClose.Length > 0;
-            bool endsWithComma = hasExistingProps && beforeClose[beforeClose.Length - 1] == ',';
+            string innerRaw = cur.Substring(openBrace + 1, closeBrace - openBrace - 1);
+            string innerClean = string.IsNullOrWhiteSpace(innerRaw) ? "" : StripJsoncForValidation(innerRaw).Trim();
+            bool hasExistingProps = keyValSpans.Count > 0;
+            bool endsWithComma = hasExistingProps && innerClean.EndsWith(",");
 
             int insertPos = closeBrace;
             while (insertPos > 0 && (cur[insertPos - 1] == ' ' || cur[insertPos - 1] == '\t')) {

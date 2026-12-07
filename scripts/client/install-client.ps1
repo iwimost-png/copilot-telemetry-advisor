@@ -40,15 +40,28 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
+# Ensure TLS 1.2 (and 1.3 where supported) on Windows PowerShell 5.1
+try {
+    $proto = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    if ([Enum]::GetNames([Net.SecurityProtocolType]) -contains "Tls13") {
+        $proto = $proto -bor [Net.SecurityProtocolType]::Tls13
+    }
+    [Net.ServicePointManager]::SecurityProtocol = $proto
+} catch {
+    # Ignore on platforms where SecurityProtocol is managed by OS
+}
+
 if (-not ("CopilotClientHelpers" -as [type])) {
     Add-Type -TypeDefinition @"
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Net.Http;
 using System.Net.Security;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
+using System.Text.RegularExpressions;
 
 public static class CopilotClientHelpers {
     [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Auto)]
@@ -414,40 +427,81 @@ public static class CopilotClientHelpers {
         return lastTokenEnd;
     }
 
-    public static string TestOtlpEndpoint(string endpointUrl, string caCertPath, bool verifySystemStoreOnly) {
-        using (var handler = new HttpClientHandler()) {
-            X509Certificate2 ca = null;
-            if (!verifySystemStoreOnly && !string.IsNullOrWhiteSpace(caCertPath)) {
-                ca = new X509Certificate2(caCertPath);
-                handler.ServerCertificateCustomValidationCallback = (req, cert, chain, errs) => {
-                    if (cert == null) return false;
-                    if ((errs & (SslPolicyErrors.RemoteCertificateNotAvailable | SslPolicyErrors.RemoteCertificateNameMismatch)) != 0) return false;
-                    if (errs == SslPolicyErrors.None) return true;
-                    using (var customChain = new X509Chain())
-                    using (var serverCert = new X509Certificate2(cert)) {
-                        customChain.ChainPolicy.ExtraStore.Add(ca);
-                        customChain.ChainPolicy.VerificationFlags = X509VerificationFlags.AllowUnknownCertificateAuthority;
-                        customChain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
-                        if (!customChain.Build(serverCert)) return false;
-                        var root = customChain.ChainElements[customChain.ChainElements.Count - 1].Certificate;
-                        return string.Equals(root.Thumbprint, ca.Thumbprint, StringComparison.OrdinalIgnoreCase);
-                    }
-                };
+    public static X509Certificate2[] LoadCertificates(string caCertPath) {
+        var certs = new List<X509Certificate2>();
+        string text = File.ReadAllText(caCertPath, Encoding.UTF8);
+        var matches = Regex.Matches(text, "-----BEGIN CERTIFICATE-----([\\s\\S]+?)-----END CERTIFICATE-----");
+        if (matches.Count > 0) {
+            foreach (Match m in matches) {
+                string b64 = Regex.Replace(m.Groups[1].Value, "\\s+", "");
+                certs.Add(new X509Certificate2(Convert.FromBase64String(b64)));
             }
-            try {
+        } else {
+            certs.Add(new X509Certificate2(caCertPath));
+        }
+        return certs.ToArray();
+    }
+
+    public static string TestOtlpEndpoint(string endpointUrl, string caCertPath, bool verifySystemStoreOnly) {
+        X509Certificate2[] caCerts = new X509Certificate2[0];
+        try {
+            if (!verifySystemStoreOnly && !string.IsNullOrWhiteSpace(caCertPath)) {
+                caCerts = LoadCertificates(caCertPath);
+            }
+            using (var handler = new HttpClientHandler()) {
+                if (caCerts.Length > 0) {
+                    var allowedRoots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var c in caCerts) {
+                        if (!string.IsNullOrEmpty(c.Thumbprint)) allowedRoots.Add(c.Thumbprint);
+                    }
+                    handler.ServerCertificateCustomValidationCallback = (req, cert, chain, errs) => {
+                        if (cert == null) return false;
+                        if ((errs & (SslPolicyErrors.RemoteCertificateNotAvailable | SslPolicyErrors.RemoteCertificateNameMismatch)) != 0) return false;
+                        if (errs == SslPolicyErrors.None) return true;
+                        using (var customChain = new X509Chain())
+                        using (var serverCert = new X509Certificate2(cert)) {
+                            foreach (var ca in caCerts) {
+                                customChain.ChainPolicy.ExtraStore.Add(ca);
+                            }
+                            customChain.ChainPolicy.VerificationFlags = X509VerificationFlags.AllowUnknownCertificateAuthority;
+                            customChain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+                            if (!customChain.Build(serverCert)) return false;
+                            foreach (var st in customChain.ChainStatus) {
+                                if ((st.Status & ~X509ChainStatusFlags.UntrustedRoot) != X509ChainStatusFlags.NoError) {
+                                    return false;
+                                }
+                            }
+                            if (customChain.ChainElements.Count == 0) return false;
+                            var root = customChain.ChainElements[customChain.ChainElements.Count - 1].Certificate;
+                            return !string.IsNullOrEmpty(root.Thumbprint) && allowedRoots.Contains(root.Thumbprint);
+                        }
+                    };
+                }
                 using (var client = new HttpClient(handler)) {
                     client.Timeout = TimeSpan.FromSeconds(10);
                     string target = endpointUrl.TrimEnd('/') + "/v1/traces";
                     var content = new StringContent("{\"resourceSpans\":[]}", Encoding.UTF8, "application/json");
-                    var resp = client.PostAsync(target, content).GetAwaiter().GetResult();
-                    string body = resp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
-                    if (!resp.IsSuccessStatusCode) {
-                        throw new Exception("HTTP " + ((int)resp.StatusCode) + " " + resp.ReasonPhrase + ": " + body);
+                    try {
+                        var resp = client.PostAsync(target, content).GetAwaiter().GetResult();
+                        string body = resp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+                        if (!resp.IsSuccessStatusCode) {
+                            throw new Exception("HTTP " + ((int)resp.StatusCode) + " " + resp.ReasonPhrase + ": " + body);
+                        }
+                        return body;
+                    } catch (Exception ex) {
+                        var msgs = new List<string>();
+                        for (Exception cur = ex; cur != null; cur = cur.InnerException) {
+                            if (!string.IsNullOrWhiteSpace(cur.Message) && !msgs.Contains(cur.Message)) {
+                                msgs.Add(cur.Message);
+                            }
+                        }
+                        throw new Exception(string.Join(" -> ", msgs));
                     }
-                    return body;
                 }
-            } finally {
-                if (ca != null) ca.Dispose();
+            }
+        } finally {
+            foreach (var c in caCerts) {
+                c.Dispose();
             }
         }
     }
@@ -569,78 +623,93 @@ try {
         }
 
         $resolvedCaPath = (Resolve-Path -LiteralPath $CaCertPath).Path
-        $caCert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($resolvedCaPath)
-        $caThumbprint = $caCert.Thumbprint
-        Write-Host "[CA] Subject=$($caCert.Subject) | Thumbprint=$caThumbprint"
+        $caCertObjects = @([CopilotClientHelpers]::LoadCertificates($resolvedCaPath))
+        try {
+            foreach ($c in $caCertObjects) {
+                Write-Host "[CA] Subject=$($c.Subject) | Thumbprint=$($c.Thumbprint)"
+            }
 
-        $localCertDir = if (-not [string]::IsNullOrWhiteSpace($CertInstallDir)) {
-            $CertInstallDir
-        } else {
-            Join-Path (Join-Path $env:LOCALAPPDATA "CopilotTelemetryAdvisor") "certs"
-        }
-        New-Item -ItemType Directory -Force -Path $localCertDir | Out-Null
+            $localCertDir = if (-not [string]::IsNullOrWhiteSpace($CertInstallDir)) {
+                $CertInstallDir
+            } else {
+                Join-Path (Join-Path $env:LOCALAPPDATA "CopilotTelemetryAdvisor") "certs"
+            }
+            New-Item -ItemType Directory -Force -Path $localCertDir | Out-Null
 
-        $installedCaPath = Join-Path $localCertDir "copilot-otel-ca.crt"
-        Copy-Item -LiteralPath $resolvedCaPath -Destination $installedCaPath -Force
+            $installedCaPath = Join-Path $localCertDir "copilot-otel-ca.crt"
+            Copy-Item -LiteralPath $resolvedCaPath -Destination $installedCaPath -Force
 
-        # Build deduplicated NODE_EXTRA_CA_CERTS PEM bundle (preserving any existing corporate CA file)
-        $bundlePemPath = Join-Path $localCertDir "extra-ca-bundle.pem"
-        $pemList = New-Object System.Collections.Generic.List[string]
-        $seenCerts = New-Object System.Collections.Generic.HashSet[string]([System.StringComparer]::Ordinal)
+            # Build deduplicated NODE_EXTRA_CA_CERTS PEM bundle (preserving any existing corporate CA file)
+            $bundlePemPath = Join-Path $localCertDir "extra-ca-bundle.pem"
+            $pemList = New-Object System.Collections.Generic.List[string]
+            $seenCerts = New-Object System.Collections.Generic.HashSet[string]([System.StringComparer]::Ordinal)
 
-        $envTargetScope = if ($ProcessEnvOnly) { "Process" } else { "User" }
-        $prevNodeExtraCa = [Environment]::GetEnvironmentVariable("NODE_EXTRA_CA_CERTS", $envTargetScope)
-        if (-not [string]::IsNullOrWhiteSpace($prevNodeExtraCa) -and (Test-Path -LiteralPath $prevNodeExtraCa)) {
-            $prevResolved = (Resolve-Path -LiteralPath $prevNodeExtraCa).Path
-            $prevText = [System.IO.File]::ReadAllText($prevResolved, [System.Text.Encoding]::UTF8)
-            foreach ($blk in (Extract-PemCertificates -PemText $prevText)) {
+            $envTargetScope = if ($ProcessEnvOnly) { "Process" } else { "User" }
+            $prevNodeExtraCa = [Environment]::GetEnvironmentVariable("NODE_EXTRA_CA_CERTS", $envTargetScope)
+            if (-not [string]::IsNullOrWhiteSpace($prevNodeExtraCa) -and (Test-Path -LiteralPath $prevNodeExtraCa)) {
+                $prevResolved = (Resolve-Path -LiteralPath $prevNodeExtraCa).Path
+                $prevText = [System.IO.File]::ReadAllText($prevResolved, [System.Text.Encoding]::UTF8)
+                foreach ($blk in (Extract-PemCertificates -PemText $prevText)) {
+                    if ($seenCerts.Add($blk)) { $pemList.Add($blk) }
+                }
+            }
+
+            $newCaText = [System.IO.File]::ReadAllText($installedCaPath, [System.Text.Encoding]::UTF8)
+            foreach ($blk in (Extract-PemCertificates -PemText $newCaText)) {
                 if ($seenCerts.Add($blk)) { $pemList.Add($blk) }
             }
-        }
 
-        $newCaText = [System.IO.File]::ReadAllText($installedCaPath, [System.Text.Encoding]::UTF8)
-        foreach ($blk in (Extract-PemCertificates -PemText $newCaText)) {
-            if ($seenCerts.Add($blk)) { $pemList.Add($blk) }
-        }
+            $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+            [System.IO.File]::WriteAllText($bundlePemPath, (($pemList -join "`r`n") + "`r`n"), $utf8NoBom)
 
-        $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-        [System.IO.File]::WriteAllText($bundlePemPath, (($pemList -join "`r`n") + "`r`n"), $utf8NoBom)
+            if (-not $ProcessEnvOnly) {
+                [Environment]::SetEnvironmentVariable("NODE_EXTRA_CA_CERTS", $bundlePemPath, "User")
+            }
+            $env:NODE_EXTRA_CA_CERTS = $bundlePemPath
+            Write-Host "[OK] Set $envTargetScope NODE_EXTRA_CA_CERTS=$bundlePemPath" -ForegroundColor Green
 
-        if (-not $ProcessEnvOnly) {
-            [Environment]::SetEnvironmentVariable("NODE_EXTRA_CA_CERTS", $bundlePemPath, "User")
-        }
-        $env:NODE_EXTRA_CA_CERTS = $bundlePemPath
-        Write-Host "[OK] Set $envTargetScope NODE_EXTRA_CA_CERTS=$bundlePemPath" -ForegroundColor Green
-
-        if (-not $SkipWindowsCertStore) {
-            $alreadyInMachine = Test-Path -LiteralPath "Cert:\LocalMachine\Root\$caThumbprint"
-            $alreadyInUser = Test-Path -LiteralPath "Cert:\CurrentUser\Root\$caThumbprint"
-
-            if ($alreadyInMachine -or $alreadyInUser) {
-                Write-Host "[OK] CA certificate is already trusted in Windows Root Store." -ForegroundColor Green
-            } else {
-                $targetScope = if (Test-IsAdministrator) {
-                    [System.Security.Cryptography.X509Certificates.StoreLocation]::LocalMachine
-                } else {
-                    Write-Host "[Prompt] Installing CA into Windows CurrentUser Trusted Root Store (click Yes if Windows asks)..." -ForegroundColor Yellow
-                    [System.Security.Cryptography.X509Certificates.StoreLocation]::CurrentUser
+            if (-not $SkipWindowsCertStore) {
+                $certsToImport = New-Object System.Collections.Generic.List[System.Security.Cryptography.X509Certificates.X509Certificate2]
+                foreach ($c in $caCertObjects) {
+                    $tp = $c.Thumbprint
+                    $alreadyInMachine = Test-Path -LiteralPath "Cert:\LocalMachine\Root\$tp"
+                    $alreadyInUser = Test-Path -LiteralPath "Cert:\CurrentUser\Root\$tp"
+                    if (-not $alreadyInMachine -and -not $alreadyInUser) {
+                        $certsToImport.Add($c)
+                    }
                 }
 
-                try {
-                    $store = New-Object System.Security.Cryptography.X509Certificates.X509Store("Root", $targetScope)
-                    $store.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)
-                    try {
-                        $store.Add($caCert)
-                    } finally {
-                        $store.Close()
+                if ($certsToImport.Count -eq 0) {
+                    Write-Host "[OK] CA certificate is already trusted in Windows Root Store." -ForegroundColor Green
+                } else {
+                    $targetScope = if (Test-IsAdministrator) {
+                        [System.Security.Cryptography.X509Certificates.StoreLocation]::LocalMachine
+                    } else {
+                        Write-Host "[Prompt] Installing CA into Windows CurrentUser Trusted Root Store (click Yes if Windows asks)..." -ForegroundColor Yellow
+                        [System.Security.Cryptography.X509Certificates.StoreLocation]::CurrentUser
                     }
-                    Write-Host "[OK] Imported CA certificate into Windows $targetScope Root Store." -ForegroundColor Green
-                } catch {
-                    Write-Warning "Windows Root Store import was skipped or declined ($($_.Exception.Message)). VS Code and Copilot CLI will still use NODE_EXTRA_CA_CERTS."
+
+                    try {
+                        $store = New-Object System.Security.Cryptography.X509Certificates.X509Store("Root", $targetScope)
+                        $store.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)
+                        try {
+                            foreach ($c in $certsToImport) {
+                                $store.Add($c)
+                            }
+                        } finally {
+                            $store.Close()
+                        }
+                        Write-Host "[OK] Imported $($certsToImport.Count) CA certificate(s) into Windows $targetScope Root Store." -ForegroundColor Green
+                    } catch {
+                        Write-Warning "Windows Root Store import was skipped or declined ($($_.Exception.Message)). VS Code and Copilot CLI will still use NODE_EXTRA_CA_CERTS."
+                    }
                 }
             }
+        } finally {
+            foreach ($c in $caCertObjects) {
+                $c.Dispose()
+            }
         }
-        $caCert.Dispose()
     }
 
     # 2. Update VS Code User settings.json

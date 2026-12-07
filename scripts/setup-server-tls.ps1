@@ -60,9 +60,21 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
+# Ensure TLS 1.2 (and 1.3 where supported) on Windows PowerShell 5.1
+try {
+    $proto = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    if ([Enum]::GetNames([Net.SecurityProtocolType]) -contains "Tls13") {
+        $proto = $proto -bor [Net.SecurityProtocolType]::Tls13
+    }
+    [Net.ServicePointManager]::SecurityProtocol = $proto
+} catch {
+    # Ignore on platforms where SecurityProtocol is managed by OS
+}
+
 if (-not ("CopilotPemCertBuilder" -as [type])) {
     Add-Type -TypeDefinition @"
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Net;
 using System.Security.Cryptography;
@@ -215,6 +227,98 @@ public static class CopilotPemCertBuilder {
             }
         }
     }
+
+    private static int ReadDerLength(byte[] data, ref int pos) {
+        if (pos >= data.Length) return -1;
+        int first = data[pos++];
+        if ((first & 0x80) == 0) return first;
+        int numBytes = first & 0x7F;
+        if (numBytes == 0 || numBytes > 4 || pos + numBytes > data.Length) return -1;
+        int len = 0;
+        for (int i = 0; i < numBytes; i++) {
+            len = (len << 8) | data[pos++];
+        }
+        return len;
+    }
+
+    public static bool IsExistingServerCertValid(
+        string serverCertPath,
+        string caCertPath,
+        string[] expectedDns,
+        string[] expectedIps) {
+
+        try {
+            using (var srvCert = new X509Certificate2(serverCertPath)) {
+                if (srvCert.NotAfter.ToUniversalTime() < DateTime.UtcNow.AddDays(30)) {
+                    return false;
+                }
+
+                if (!string.IsNullOrWhiteSpace(caCertPath) && File.Exists(caCertPath)) {
+                    using (var caCert = new X509Certificate2(caCertPath))
+                    using (var chain = new X509Chain()) {
+                        chain.ChainPolicy.ExtraStore.Add(caCert);
+                        chain.ChainPolicy.VerificationFlags = X509VerificationFlags.AllowUnknownCertificateAuthority;
+                        chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+                        if (!chain.Build(srvCert)) return false;
+                        foreach (var st in chain.ChainStatus) {
+                            if ((st.Status & ~X509ChainStatusFlags.UntrustedRoot) != X509ChainStatusFlags.NoError) {
+                                return false;
+                            }
+                        }
+                        if (chain.ChainElements.Count == 0) return false;
+                        var root = chain.ChainElements[chain.ChainElements.Count - 1].Certificate;
+                        if (!string.Equals(root.Thumbprint, caCert.Thumbprint, StringComparison.OrdinalIgnoreCase)) {
+                            return false;
+                        }
+                    }
+                }
+
+                var foundDns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var foundIps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+                foreach (X509Extension ext in srvCert.Extensions) {
+                    if (ext.Oid != null && ext.Oid.Value == "2.5.29.17") {
+                        byte[] raw = ext.RawData;
+                        int pos = 0;
+                        if (raw.Length < 2 || raw[pos++] != 0x30) return false;
+                        int seqLen = ReadDerLength(raw, ref pos);
+                        if (seqLen < 0 || pos + seqLen > raw.Length) return false;
+                        int end = pos + seqLen;
+                        while (pos < end) {
+                            byte tag = raw[pos++];
+                            int len = ReadDerLength(raw, ref pos);
+                            if (len < 0 || pos + len > end) return false;
+                            if (tag == 0x82) {
+                                foundDns.Add(Encoding.ASCII.GetString(raw, pos, len));
+                            } else if (tag == 0x87 && (len == 4 || len == 16)) {
+                                byte[] ipBytes = new byte[len];
+                                Buffer.BlockCopy(raw, pos, ipBytes, 0, len);
+                                foundIps.Add(new IPAddress(ipBytes).ToString());
+                            }
+                            pos += len;
+                        }
+                    }
+                }
+
+                foreach (var d in expectedDns) {
+                    if (!string.IsNullOrWhiteSpace(d) && !foundDns.Contains(d.Trim())) {
+                        return false;
+                    }
+                }
+                foreach (var ipStr in expectedIps) {
+                    IPAddress ip;
+                    if (!string.IsNullOrWhiteSpace(ipStr) && IPAddress.TryParse(ipStr.Trim(), out ip)) {
+                        if (!foundIps.Contains(ip.ToString())) {
+                            return false;
+                        }
+                    }
+                }
+                return true;
+            }
+        } catch {
+            return false;
+        }
+    }
 }
 "@
 }
@@ -230,11 +334,8 @@ function Protect-PrivateKeyAcl {
 
     if (-not (Test-Path -LiteralPath $FilePath)) { return }
     try {
-        $acl = Get-Acl -LiteralPath $FilePath
+        $acl = New-Object System.Security.AccessControl.FileSecurity
         $acl.SetAccessRuleProtection($true, $false)
-        foreach ($rule in @($acl.Access)) {
-            [void]$acl.RemoveAccessRule($rule)
-        }
         $systemSid = New-Object System.Security.Principal.SecurityIdentifier("S-1-5-18") # NT AUTHORITY\SYSTEM
         $adminSid = New-Object System.Security.Principal.SecurityIdentifier("S-1-5-32-544") # BUILTIN\Administrators
         $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($systemSid, "FullControl", "Allow")))
@@ -390,13 +491,8 @@ try {
 
         $needNewServer = $RenewServerCert -or (-not (Test-Path -LiteralPath $serverCrtPath)) -or (-not (Test-Path -LiteralPath $serverKeyPath))
         if (-not $needNewServer) {
-            try {
-                $existingSrv = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($serverCrtPath)
-                if ($existingSrv.NotAfter -lt (Get-Date).AddDays(30)) {
-                    $needNewServer = $true
-                }
-                $existingSrv.Dispose()
-            } catch {
+            if (-not [CopilotPemCertBuilder]::IsExistingServerCertValid($serverCrtPath, $caCrtPath, [string[]]@($dnsSet), [string[]]@($ipSet))) {
+                Write-Host "[TLS] Existing server certificate is expiring, CA-mismatched, or missing requested SANs. Re-issuing..."
                 $needNewServer = $true
             }
         }
@@ -506,8 +602,28 @@ try {
     if (-not $SkipVerify -and -not $NoService) {
         Write-Host ""
         Write-Host "[Verify] Running end-to-end TLS & masking verification via test-otlp.ps1..."
+
+        $verifyHost = $ServerHost
+        $parsedVerifyIp = $null
+        if (-not [System.Net.IPAddress]::TryParse($ServerHost, [ref]$parsedVerifyIp)) {
+            $dnsResolvable = $false
+            try {
+                $addrs = @([System.Net.Dns]::GetHostAddresses($ServerHost))
+                if ($addrs.Count -gt 0) {
+                    $dnsResolvable = $true
+                }
+            } catch {
+                $dnsResolvable = $false
+            }
+            if (-not $dnsResolvable -and -not [string]::IsNullOrWhiteSpace($caCrtForClients)) {
+                $fallbackHost = if ($BindAddress -ne "0.0.0.0" -and $BindAddress -ne "::" -and $BindAddress -ne "*") { $BindAddress } else { "127.0.0.1" }
+                Write-Warning "ServerHost '$ServerHost' did not resolve in local DNS yet; verifying local Direct TLS listener via https://${fallbackHost}:${Port}/v1/traces instead."
+                $verifyHost = $fallbackHost
+            }
+        }
+
         $testArgs = @{
-            Endpoint    = "https://${ServerHost}:${Port}/v1/traces"
+            Endpoint    = "https://${verifyHost}:${Port}/v1/traces"
             OutputPath  = (Join-Path $ResolvedDataDir "traces.jsonl")
             ServiceName = $ServiceName
         }

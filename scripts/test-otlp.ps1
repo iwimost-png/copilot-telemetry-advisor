@@ -1,19 +1,23 @@
 <#
 .SYNOPSIS
     Sends a synthetic GitHub Copilot OTLP/HTTP trace containing dummy secrets and
-    gen_ai.tool.definitions to 127.0.0.1:4318 and verifies that otelcol-contrib
-    masks all secrets to [REDACTED] and strips gen_ai.tool.definitions in the output JSONL.
+    gen_ai.tool.definitions to the collector (HTTP or Direct TLS HTTPS) and verifies
+    that otelcol-contrib masks all secrets to [REDACTED] and strips gen_ai.tool.definitions
+    in the output JSONL.
 
 .DESCRIPTION
     Compatible with Windows PowerShell 5.1 and PowerShell 7+.
-    Automatically resolves the JSONL output path from:
-      1. -OutputPath parameter (if explicitly provided)
-      2. $env:COPILOT_OTEL_OUTPUT_PATH
+    Automatically resolves the JSONL output path, OTLP endpoint, and CA certificate from:
+      1. Explicit -OutputPath / -Endpoint / -CaCertPath parameters
+      2. Process environment variables (COPILOT_OTEL_OUTPUT_PATH / COPILOT_OTEL_LISTEN_ENDPOINT / COPILOT_OTEL_TLS_CERT_FILE)
       3. Windows Service 'CopilotOtelCollector' registry Environment setting (if installed)
-      4. Default <repo>\data\raw\traces.jsonl
+      4. Defaults: http://127.0.0.1:4318/v1/traces and <repo>\data\raw\traces.jsonl
 
 .EXAMPLE
     .\scripts\test-otlp.ps1
+
+.EXAMPLE
+    .\scripts\test-otlp.ps1 -Endpoint "https://copilot-otel.corp.local:4318/v1/traces" -CaCertPath "C:\ProgramData\copilot-telemetry-advisor\certs\ca.crt"
 
 .EXAMPLE
     .\scripts\test-otlp.ps1 -OutputPath "C:\ProgramData\copilot-telemetry-advisor\raw\traces.jsonl"
@@ -22,6 +26,7 @@
 param(
     [string]$Endpoint = "http://127.0.0.1:4318/v1/traces",
     [string]$OutputPath = "",
+    [string]$CaCertPath = "",
     [string]$ServiceName = "CopilotOtelCollector",
     [int]$WaitSeconds = 8
 )
@@ -29,10 +34,172 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
+# Ensure TLS 1.2 (and 1.3 where supported) on Windows PowerShell 5.1
+try {
+    $proto = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    if ([Enum]::GetNames([Net.SecurityProtocolType]) -contains "Tls13") {
+        $proto = $proto -bor [Net.SecurityProtocolType]::Tls13
+    }
+    [Net.ServicePointManager]::SecurityProtocol = $proto
+} catch {
+    # Ignore on platforms where SecurityProtocol is managed by OS
+}
+
+if (-not ("CopilotOtlpTestHttpClient" -as [type])) {
+    Add-Type -TypeDefinition @"
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Net.Http;
+using System.Net.Security;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using System.Text.RegularExpressions;
+
+public static class CopilotOtlpTestHttpClient {
+    private static List<X509Certificate2> LoadCertificates(string caCertPath) {
+        var certs = new List<X509Certificate2>();
+        if (!File.Exists(caCertPath)) {
+            throw new FileNotFoundException("CA certificate file not found.", caCertPath);
+        }
+
+        string text = File.ReadAllText(caCertPath, Encoding.UTF8);
+        var matches = Regex.Matches(text, "-----BEGIN CERTIFICATE-----([\\s\\S]+?)-----END CERTIFICATE-----");
+        if (matches.Count > 0) {
+            foreach (Match m in matches) {
+                string b64 = Regex.Replace(m.Groups[1].Value, "\\s+", "");
+                byte[] der = Convert.FromBase64String(b64);
+                certs.Add(new X509Certificate2(der));
+            }
+        } else {
+            certs.Add(new X509Certificate2(caCertPath));
+        }
+
+        if (certs.Count == 0) {
+            throw new FormatException("No X.509 certificates found in CA file: " + caCertPath);
+        }
+        return certs;
+    }
+
+    public static string PostOtlpJson(string endpointUrl, byte[] utf8Payload, string caCertPath) {
+        var caCerts = new List<X509Certificate2>();
+        try {
+            bool isHttps = endpointUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
+            if (isHttps && !string.IsNullOrWhiteSpace(caCertPath)) {
+                caCerts = LoadCertificates(caCertPath);
+            }
+
+            using (var handler = new HttpClientHandler()) {
+                if (isHttps && caCerts.Count > 0) {
+                    var allowedRoots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var c in caCerts) {
+                        if (!string.IsNullOrEmpty(c.Thumbprint)) {
+                            allowedRoots.Add(c.Thumbprint);
+                        }
+                    }
+
+                    handler.ServerCertificateCustomValidationCallback = (req, cert, chain, errs) => {
+                        if (cert == null) return false;
+                        if ((errs & (SslPolicyErrors.RemoteCertificateNotAvailable | SslPolicyErrors.RemoteCertificateNameMismatch)) != 0) {
+                            return false;
+                        }
+                        if (errs == SslPolicyErrors.None) {
+                            return true;
+                        }
+
+                        using (var customChain = new X509Chain())
+                        using (var serverCert = new X509Certificate2(cert)) {
+                            foreach (var ca in caCerts) {
+                                customChain.ChainPolicy.ExtraStore.Add(ca);
+                            }
+                            customChain.ChainPolicy.VerificationFlags = X509VerificationFlags.AllowUnknownCertificateAuthority;
+                            customChain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+
+                            if (!customChain.Build(serverCert)) {
+                                return false;
+                            }
+
+                            foreach (var st in customChain.ChainStatus) {
+                                if ((st.Status & ~X509ChainStatusFlags.UntrustedRoot) != X509ChainStatusFlags.NoError) {
+                                    return false;
+                                }
+                            }
+
+                            if (customChain.ChainElements.Count == 0) {
+                                return false;
+                            }
+                            var root = customChain.ChainElements[customChain.ChainElements.Count - 1].Certificate;
+                            return !string.IsNullOrEmpty(root.Thumbprint) && allowedRoots.Contains(root.Thumbprint);
+                        }
+                    };
+                }
+
+                using (var client = new HttpClient(handler)) {
+                    client.Timeout = TimeSpan.FromSeconds(10);
+                    var content = new ByteArrayContent(utf8Payload);
+                    content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
+                    content.Headers.ContentType.CharSet = "utf-8";
+
+                    try {
+                        var resp = client.PostAsync(endpointUrl, content).GetAwaiter().GetResult();
+                        string body = resp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+                        if (!resp.IsSuccessStatusCode) {
+                            throw new Exception("HTTP " + ((int)resp.StatusCode) + " " + resp.ReasonPhrase + ": " + body);
+                        }
+                        return body;
+                    } catch (Exception ex) {
+                        var msgs = new List<string>();
+                        for (Exception cur = ex; cur != null; cur = cur.InnerException) {
+                            if (!string.IsNullOrWhiteSpace(cur.Message) && !msgs.Contains(cur.Message)) {
+                                msgs.Add(cur.Message);
+                            }
+                        }
+                        throw new Exception(string.Join(" -> ", msgs));
+                    }
+                }
+            }
+        } finally {
+            foreach (var c in caCerts) {
+                c.Dispose();
+            }
+        }
+    }
+}
+"@ -ReferencedAssemblies System.Net.Http
+}
+
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 
+function Get-ServiceEnvironmentMap {
+    param([string]$SvcName)
+
+    $map = @{}
+    $regPath = "HKLM:\SYSTEM\CurrentControlSet\Services\$SvcName"
+    if (-not (Test-Path -LiteralPath $regPath)) {
+        return $map
+    }
+
+    try {
+        $envValues = (Get-ItemProperty -Path $regPath -Name "Environment" -ErrorAction SilentlyContinue).Environment
+        if ($null -ne $envValues) {
+            foreach ($entry in $envValues) {
+                $eq = $entry.IndexOf("=")
+                if ($eq -gt 0) {
+                    $k = $entry.Substring(0, $eq).Trim()
+                    $v = $entry.Substring($eq + 1).Trim()
+                    $map[$k] = $v
+                }
+            }
+        }
+    } catch {
+        # Ignore registry read errors
+    }
+
+    return $map
+}
+
 function Resolve-OutputFilePath {
-    param([string]$ExplicitPath, [string]$SvcName)
+    param([string]$ExplicitPath, [hashtable]$SvcEnv)
 
     if (-not [string]::IsNullOrWhiteSpace($ExplicitPath)) {
         return $ExplicitPath
@@ -40,24 +207,81 @@ function Resolve-OutputFilePath {
     if (-not [string]::IsNullOrWhiteSpace($env:COPILOT_OTEL_OUTPUT_PATH)) {
         return $env:COPILOT_OTEL_OUTPUT_PATH
     }
-
-    $regPath = "HKLM:\SYSTEM\CurrentControlSet\Services\$SvcName"
-    if (Test-Path -LiteralPath $regPath) {
-        try {
-            $envValues = (Get-ItemProperty -Path $regPath -Name "Environment" -ErrorAction SilentlyContinue).Environment
-            if ($null -ne $envValues) {
-                foreach ($entry in $envValues) {
-                    if ($entry -like "COPILOT_OTEL_OUTPUT_PATH=*") {
-                        return $entry.Substring("COPILOT_OTEL_OUTPUT_PATH=".Length)
-                    }
-                }
-            }
-        } catch {
-            # Fall back to default path
-        }
+    if ($SvcEnv.ContainsKey("COPILOT_OTEL_OUTPUT_PATH") -and -not [string]::IsNullOrWhiteSpace($SvcEnv["COPILOT_OTEL_OUTPUT_PATH"])) {
+        return $SvcEnv["COPILOT_OTEL_OUTPUT_PATH"]
     }
 
     return (Join-Path $RepoRoot "data\raw\traces.jsonl")
+}
+
+function Resolve-TargetEndpointAndCa {
+    param(
+        [string]$ExplicitEndpoint,
+        [bool]$EndpointWasBound,
+        [string]$ExplicitCaCertPath,
+        [hashtable]$SvcEnv
+    )
+
+    $tlsCertFile = if (-not [string]::IsNullOrWhiteSpace($env:COPILOT_OTEL_TLS_CERT_FILE)) {
+        $env:COPILOT_OTEL_TLS_CERT_FILE
+    } elseif ($SvcEnv.ContainsKey("COPILOT_OTEL_TLS_CERT_FILE")) {
+        $SvcEnv["COPILOT_OTEL_TLS_CERT_FILE"]
+    } else {
+        ""
+    }
+
+    $resolvedEndpoint = $ExplicitEndpoint
+    if (-not $EndpointWasBound) {
+        $listenEp = if (-not [string]::IsNullOrWhiteSpace($env:COPILOT_OTEL_LISTEN_ENDPOINT)) {
+            $env:COPILOT_OTEL_LISTEN_ENDPOINT
+        } elseif ($SvcEnv.ContainsKey("COPILOT_OTEL_LISTEN_ENDPOINT")) {
+            $SvcEnv["COPILOT_OTEL_LISTEN_ENDPOINT"]
+        } else {
+            ""
+        }
+
+        if (-not [string]::IsNullOrWhiteSpace($tlsCertFile) -or -not [string]::IsNullOrWhiteSpace($listenEp)) {
+            $scheme = if (-not [string]::IsNullOrWhiteSpace($tlsCertFile)) { "https" } else { "http" }
+            $targetHost = "127.0.0.1"
+            $targetPort = 4318
+            if (-not [string]::IsNullOrWhiteSpace($listenEp)) {
+                $epTrim = $listenEp.Trim()
+                $lastColon = $epTrim.LastIndexOf(":")
+                if ($lastColon -gt 0) {
+                    $rawHost = $epTrim.Substring(0, $lastColon).Trim("[", "]")
+                    $rawPort = 0
+                    if ([int]::TryParse($epTrim.Substring($lastColon + 1), [ref]$rawPort) -and $rawPort -gt 0) {
+                        $targetPort = $rawPort
+                    }
+                    if (-not [string]::IsNullOrWhiteSpace($rawHost) -and $rawHost -ne "0.0.0.0" -and $rawHost -ne "::" -and $rawHost -ne "*") {
+                        $targetHost = $rawHost
+                    }
+                }
+            }
+            $resolvedEndpoint = "${scheme}://${targetHost}:${targetPort}/v1/traces"
+        }
+    }
+
+    $resolvedCa = $ExplicitCaCertPath
+    if ([string]::IsNullOrWhiteSpace($resolvedCa) -and $resolvedEndpoint.StartsWith("https://", [System.StringComparison]::OrdinalIgnoreCase)) {
+        if (-not [string]::IsNullOrWhiteSpace($tlsCertFile)) {
+            $candidateCa = Join-Path (Split-Path -Parent $tlsCertFile) "ca.crt"
+            if (Test-Path -LiteralPath $candidateCa) {
+                $resolvedCa = $candidateCa
+            }
+        }
+        if ([string]::IsNullOrWhiteSpace($resolvedCa)) {
+            $bundleCa = Join-Path (Join-Path (Join-Path $RepoRoot "dist") "client-setup") "copilot-otel-ca.crt"
+            if (Test-Path -LiteralPath $bundleCa) {
+                $resolvedCa = $bundleCa
+            }
+        }
+    }
+
+    return [PSCustomObject]@{
+        Endpoint   = $resolvedEndpoint
+        CaCertPath = $resolvedCa
+    }
 }
 
 function New-RandomHex {
@@ -104,8 +328,26 @@ function Read-LinesShared {
     return $lines
 }
 
-$ResolvedOutputPath = Resolve-OutputFilePath -ExplicitPath $OutputPath -SvcName $ServiceName
+$svcEnv = Get-ServiceEnvironmentMap -SvcName $ServiceName
+$ResolvedOutputPath = Resolve-OutputFilePath -ExplicitPath $OutputPath -SvcEnv $svcEnv
+$targetInfo = Resolve-TargetEndpointAndCa `
+    -ExplicitEndpoint $Endpoint `
+    -EndpointWasBound ($PSBoundParameters.ContainsKey("Endpoint")) `
+    -ExplicitCaCertPath $CaCertPath `
+    -SvcEnv $svcEnv
+$Endpoint = $targetInfo.Endpoint
+$CaCertPath = $targetInfo.CaCertPath
+if (-not [string]::IsNullOrWhiteSpace($CaCertPath)) {
+    if (-not (Test-Path -LiteralPath $CaCertPath)) {
+        throw "CA certificate file not found: $CaCertPath"
+    }
+    $CaCertPath = (Resolve-Path -LiteralPath $CaCertPath).Path
+}
+
 Write-Host "[Config] OTLP Endpoint : $Endpoint"
+if (-not [string]::IsNullOrWhiteSpace($CaCertPath) -and $Endpoint.StartsWith("https://", [System.StringComparison]::OrdinalIgnoreCase)) {
+    Write-Host "[Config] CA Certificate: $CaCertPath"
+}
 Write-Host "[Config] JSONL Output  : $ResolvedOutputPath"
 
 # Build unique trace & span identifiers
@@ -252,17 +494,15 @@ $utf8Bytes = [System.Text.Encoding]::UTF8.GetBytes($jsonBody)
 
 Write-Host "[Send] Sending synthetic OTLP trace (traceId=$traceId) to $Endpoint ..."
 try {
-    $null = Invoke-RestMethod `
-        -Uri $Endpoint `
-        -Method Post `
-        -Body $utf8Bytes `
-        -ContentType "application/json; charset=utf-8" `
-        -TimeoutSec 10
+    $null = [CopilotOtlpTestHttpClient]::PostOtlpJson($Endpoint, $utf8Bytes, $CaCertPath)
     Write-Host "[Send] HTTP POST succeeded." -ForegroundColor Green
 } catch {
     Write-Host "[FAIL] Failed to send OTLP trace to $Endpoint." -ForegroundColor Red
     Write-Host "       Ensure otelcol-contrib is running (Windows Service 'CopilotOtelCollector' or foreground)." -ForegroundColor Yellow
-    Write-Host "       Error: $_" -ForegroundColor Red
+    if ($Endpoint.StartsWith("https://", [System.StringComparison]::OrdinalIgnoreCase)) {
+        Write-Host "       For Direct TLS, also verify server certificate SAN, Windows Firewall, and -CaCertPath." -ForegroundColor Yellow
+    }
+    Write-Host "       Error: $($_.Exception.Message)" -ForegroundColor Red
     exit 1
 }
 

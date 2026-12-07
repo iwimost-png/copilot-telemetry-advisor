@@ -22,6 +22,7 @@
     --c-surface-pink: #fdf5fa;
     --c-surface-pink-border: #f5c6da;
     --c-surface-gray-light: #f7f7f7;
+    
     --c-surface-gray: #dddddd;
 
     --c-text-main: #777777;
@@ -870,8 +871,9 @@
     <h1>GitHub Copilot 利用分析・AI改善提案プラットフォーム<br>利用者（クライアント）導入・設定手順書</h1>
     <p>普段お使いの VS Code（GitHub Copilot Chat）および Copilot CLI から、個人を識別せずにテレメトリを収集サーバへ送信するための初期設定手順です。インストール作業や管理者権限は一切不要で、約 3 分で完了します。</p>
     <div class="meta-pills">
-      <span class="meta-pill">所要時間: 約 3 分</span>
+      <span class="meta-pill">所要時間: 約 1〜3 分（配布キットは 1 クリック）</span>
       <span class="meta-pill">PC 管理者権限: 不要</span>
+      <span class="meta-pill">通信保護: Direct TLS (HTTPS / TLS 1.2+) 対応</span>
       <span class="meta-pill">個人識別: OFF（captureIdentity: false）</span>
       <span class="meta-pill">機密トークン: 収集サーバ側で自動 [REDACTED]</span>
     </div>
@@ -974,6 +976,7 @@
           </thead>
           <tbody>
             <tr><td style="white-space:nowrap;"><strong>送信・分析される</strong></td><td>使用モデル名、入力/出力/キャッシュ読込トークン数、ツール実行結果（成功/エラー）、マスク済みプロンプト/応答本文</td><td>ルールベース集計と上位 5〜10% の改善分析に使用（90 日経過後自動削除）</td></tr>
+            <tr><td style="white-space:nowrap;"><strong>通信経路の暗号化</strong></td><td>クライアント → 社内収集サーバ間のテレメトリ通信</td><td>チーム運用時は <strong>Direct TLS（HTTPS / TLS 1.2 以上）</strong>＋ 社内専用 CA 証明書で暗号化</td></tr>
             <tr><td style="white-space:nowrap;"><strong>送信されない</strong></td><td>ユーザー名・社員 ID・マシン識別子</td><td><code>captureIdentity: false</code> により無効化</td></tr>
             <tr><td style="white-space:nowrap;"><strong>保存前に自動マスク</strong></td><td>API キー（<code>ghp_*</code> / <code>sk-*</code> / <code>AKIA*</code>）、<code>Bearer</code> トークン、<code>Password=</code>、秘密鍵</td><td>収集サーバ側で <code>[REDACTED]</code> に即時置換（生データは未保存）</td></tr>
           </tbody>
@@ -1026,11 +1029,35 @@
       </div>
 
       <div class="callout success">
-        <strong class="title">&#9889; 管理者から <code>client-setup</code> フォルダを受け取った場合（1 クリック自動設定）</strong>
-        <p>フォルダ内の <strong><code>install-client.bat</code> をダブルクリック</strong>するだけで、社内 TLS 証明書（CA）登録・<code>NODE_EXTRA_CA_CERTS</code> 設定・VS Code <code>settings.json</code> 更新・Copilot CLI 環境変数・HTTPS 疎通確認まで一括完了します。実行後に VS Code を再起動すれば完了です（下記の手動編集は不要です）。</p>
+        <strong class="title">&#9889; 管理者から <code>client-setup</code> フォルダを受け取った場合（方法 A：1 クリック自動設定・推奨）</strong>
+        <p>フォルダ内の <strong><code>install-client.bat</code> をダブルクリック</strong>するだけで、社内 TLS 証明書（CA）登録・<code>NODE_EXTRA_CA_CERTS</code> 設定・VS Code <code>settings.json</code> 更新・Copilot CLI 環境変数・HTTPS 疎通確認まで一括完了します（管理者権限不要）。</p>
       </div>
 
-      <h3>管理者から確認する「接続先 URL（<code>otlpEndpoint</code>）」</h3>
+      <h3>方法 A（推奨）: 配布パッケージ（<code>client-setup</code>）での 1 クリック設定手順</h3>
+      <ol class="steps">
+        <li>管理者から受け取った <code>client-setup</code> フォルダ（ZIP の場合は任意のフォルダへ展開）内のファイルを確認します（<code>install-client.bat</code> / <code>install-client.ps1</code> / <code>copilot-otel-ca.crt</code> / <code>client-config.json</code> が同梱されています）。</li>
+        <li><strong><code>install-client.bat</code> をダブルクリック</strong>して実行します（PC 管理者権限は不要です）。</li>
+        <li>実行中、Windows から「ルート証明機関へ証明書を追加しますか？」という確認ダイアログが表示された場合は<strong>「はい」</strong>を選択します（社内収集サーバの証明書を PowerShell / システムから信頼するため）。</li>
+        <li><code>[SUCCESS] Client setup complete!</code> が表示されたら Enter キーでウィンドウを閉じ、<strong>VS Code のすべてのウィンドウを閉じて再起動</strong>します（<code>NODE_EXTRA_CA_CERTS</code> 環境変数を反映するため、リロードではなく再起動が必要です）。</li>
+      </ol>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>自動設定される項目</th><th>設定先・内容</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><strong>社内 CA 証明書 &amp; Node.js TLS</strong></td><td><code>%LOCALAPPDATA%\CopilotTelemetryAdvisor\certs\copilot-otel-ca.crt</code> に保存し、既存の <code>NODE_EXTRA_CA_CERTS</code> があれば重複排除して統合した <code>extra-ca-bundle.pem</code> を作成、User 環境変数 <code>NODE_EXTRA_CA_CERTS</code> に設定</td></tr>
+            <tr><td><strong>Windows 証明書ストア</strong></td><td>Windows 信頼されたルート証明機関（<code>CurrentUser\Root</code>、管理者実行時は <code>LocalMachine\Root</code>）へ <code>copilot-otel-ca.crt</code> を登録（<code>-SkipWindowsCertStore</code> で省略可）</td></tr>
+            <tr><td><strong>VS Code ユーザー設定</strong></td><td><code>%APPDATA%\Code\User\settings.json</code> のバックアップ（<code>.bak-yyyyMMdd-HHmmss</code>）を作成し、コメントを保ったまま OTel 設定 5 項目を更新（<code>-IncludeInsiders</code> 指定で Insiders にも対応）</td></tr>
+            <tr><td><strong>Copilot CLI 環境変数</strong></td><td><code>COPILOT_OTEL_ENABLED</code> など 5 つの User 環境変数を自動設定し、<code>WM_SETTINGCHANGE</code> を通知（<code>-SkipCopilotCli</code> で省略可）</td></tr>
+            <tr><td><strong>HTTPS 疎通＆TLS 検証</strong></td><td><code>client-config.json</code> の <code>https://&lt;サーバ&gt;:4318/v1/traces</code> へテスト POST を送信し、TLS ハンドシェイク成功を確認</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>方法 B（手動設定時）: 管理者から確認する「接続先 URL（<code>otlpEndpoint</code>）」</h3>
+      <p>配布パッケージを使わず手動で設定する場合（ローカル検証や個別の変更時）は、接続先 URL を確認の上、下記の Step 2〜4 を実施してください。</p>
       <div class="table-wrap">
         <table>
           <thead>
@@ -1038,7 +1065,7 @@
           </thead>
           <tbody>
             <tr><td>自分の PC 上で収集サービスも動かしている場合（ローカル検証）</td><td><code>http://127.0.0.1:4318</code></td><td>テンプレートの既定値そのまま</td></tr>
-            <tr><td>社内の共通収集サーバへ送る場合（直接 TLS チーム運用）</td><td><code>https://copilot-otel.corp.local:4318</code> 等</td><td>配布された <code>install-client.bat</code> で自動設定（手動時は <code>NODE_EXTRA_CA_CERTS</code> 併用）</td></tr>
+            <tr><td>社内の共通収集サーバへ送る場合（直接 TLS チーム運用）</td><td><code>https://copilot-otel.corp.local:4318</code> 等</td><td>配布された <code>install-client.bat</code> で自動設定（手動時は User 環境変数 <code>NODE_EXTRA_CA_CERTS</code> に社内 CA 証明書を設定し VS Code を再起動）</td></tr>
           </tbody>
         </table>
       </div>
@@ -1103,11 +1130,13 @@
         </table>
       </div>
 
-      <h3>Step 2-3: 設定を反映する（リロード）</h3>
+      <h3>Step 2-3: 設定を反映する（再起動／リロード）</h3>
       <ol class="steps">
         <li><kbd>Ctrl</kbd> + <kbd>S</kbd> で <code>settings.json</code> を保存します（画面下部に JSON 構文エラーが出ていないことを確認）。</li>
-        <li><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>P</kbd> → <strong>Developer: Reload Window</strong> を実行します（または VS Code を再起動）。</li>
+        <li><strong>ローカル HTTP 接続のみの変更</strong>: <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>P</kbd> → <strong>Developer: Reload Window</strong> を実行します。</li>
+        <li><strong>Direct TLS（HTTPS）や <code>NODE_EXTRA_CA_CERTS</code> を新規設定した場合</strong>: Node.js 環境変数を読み込ませるため、<strong>VS Code の全ウィンドウを閉じてから再起動</strong>してください。</li>
       </ol>
+      <p>※ <code>install-client.bat</code> を使わずに社内 CA の Direct TLS（<code>https://...</code>）へ手動接続する場合は、<code>otlpEndpoint</code> を <code>https://&lt;サーバホスト名&gt;:4318</code> に変更し、User 環境変数 <code>NODE_EXTRA_CA_CERTS</code> に管理者配布の公開 CA 証明書（<code>copilot-otel-ca.crt</code>）パスを設定してください。</p>
     </section>
 
     <!-- 3. Copilot CLI (Movie Purple) -->
@@ -1145,7 +1174,7 @@ $env:OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT = "true"
 $env:COPILOT_OTEL_CAPTURE_CONTENT = "true"
 '@</code></pre>
       </div>
-      <p>※ 社内集約サーバを利用する場合は、<code>OTEL_EXPORTER_OTLP_ENDPOINT</code> を管理者案内の URL へ置き換えてください。</p>
+      <p>※ 社内集約サーバ（Direct TLS / HTTPS）を手動設定で利用する場合は、<code>OTEL_EXPORTER_OTLP_ENDPOINT</code> を <code>https://&lt;サーバホスト名&gt;:4318</code> に置き換え、<code>$env:NODE_EXTRA_CA_CERTS</code>（または User 環境変数 <code>NODE_EXTRA_CA_CERTS</code>）に公開 CA 証明書のパスを指定してください（<code>install-client.bat</code> を実行した場合はこれらも自動設定済みです）。</p>
     </section>
 
     <!-- 4. Verification (Digital Yellow) -->
@@ -1160,16 +1189,27 @@ $env:COPILOT_OTEL_CAPTURE_CONTENT = "true"
       <p>PowerShell から収集サーバへの到達性と OTLP エンドポイント応答を確認します。</p>
 
       <div class="code-wrap">
-        <div class="code-bar"><span>PowerShell — クライアント端末からの簡易疎通テスト</span><button class="copy-btn" onclick="copyCode(this)">コピー</button></div>
-        <pre><code># 1. TCP ポート疎通確認（社内サーバの場合は 127.0.0.1 をサーバホスト名/IP に変更）
+        <div class="code-bar"><span>PowerShell — クライアント端末からの簡易疎通テスト（ローカル HTTP / 社内 Direct TLS）</span><button class="copy-btn" onclick="copyCode(this)">コピー</button></div>
+        <pre><code># === パターン A: ローカル単体検証（http://127.0.0.1:4318）の場合 ===
 Test-NetConnection -ComputerName 127.0.0.1 -Port 4318
 
-# 2. OTLP/HTTP エンドポイントへ空ペイロード送信（エラーが出ず partialSuccess が返れば OK）
 Invoke-RestMethod `
   -Uri "http://127.0.0.1:4318/v1/traces" `
   -Method Post `
   -ContentType "application/json" `
-  -Body '{"resourceSpans":[]}'</code></pre>
+  -Body '{"resourceSpans":[]}'
+
+# === パターン B: 社内集約サーバ（Direct TLS / HTTPS）の場合（install-client.bat 実行後）===
+Test-NetConnection -ComputerName copilot-otel.corp.local -Port 4318
+
+Invoke-RestMethod `
+  -Uri "https://copilot-otel.corp.local:4318/v1/traces" `
+  -Method Post `
+  -ContentType "application/json" `
+  -Body '{"resourceSpans":[]}'
+
+# VS Code / Copilot CLI がプライベート CA を参照するための環境変数も確認
+[Environment]::GetEnvironmentVariable("NODE_EXTRA_CA_CERTS", "User")</code></pre>
       </div>
 
       <figure class="capture">
@@ -1182,10 +1222,10 @@ Invoke-RestMethod `
 
       <h3>完了チェックリスト</h3>
       <ul class="checklist">
-        <li><input type="checkbox"> <span>VS Code の <strong>User Settings (<code>settings.json</code>)</strong> に 5 項目を追記して保存した</span></li>
+        <li><input type="checkbox"> <span><code>install-client.bat</code> を実行した（または VS Code の <strong>User Settings (<code>settings.json</code>)</strong> に 5 項目を手動追記して保存した）</span></li>
         <li><input type="checkbox"> <span><code>captureIdentity</code> が <strong><code>false</code></strong> になっていることを確認した</span></li>
-        <li><input type="checkbox"> <span><code>Developer: Reload Window</code>（または VS Code 再起動）を実行した</span></li>
-        <li><input type="checkbox"> <span>PowerShell の疎通確認で <code>TcpTestSucceeded : True</code> / <code>partialSuccess</code> を確認した</span></li>
+        <li><input type="checkbox"> <span>社内 Direct TLS 接続時は <code>NODE_EXTRA_CA_CERTS</code> が設定され、<strong>VS Code の全ウィンドウを閉じて再起動</strong>した</span></li>
+        <li><input type="checkbox"> <span>PowerShell の疎通確認（または <code>install-client.bat</code> 末尾検証）で <code>TcpTestSucceeded : True</code> / <code>partialSuccess</code> を確認した</span></li>
         <li><input type="checkbox"> <span>VS Code の Copilot Chat で 1 回テスト質問を行い、通常通り回答が返ることを確認した</span></li>
       </ul>
     </section>
@@ -1229,6 +1269,21 @@ Invoke-RestMethod `
       <details class="faq">
         <summary>Q4. 個人ごとの利用量ランキングや人事評価に使われませんか？</summary>
         <p><code>captureIdentity: false</code> を必須設定としているため、収集データにユーザー名やアカウント識別子は含まれません。集計はモデル別・ツール別・セッション傾向単位で行われます。</p>
+      </details>
+
+      <details class="faq">
+        <summary>Q5. <code>install-client.bat</code> 実行時に「ルート証明機関への追加」のセキュリティ警告が出ましたが許可して大丈夫ですか？</summary>
+        <p>はい。社内収集サーバの専用ルート CA（<code>CN=Copilot Telemetry Advisor Internal CA</code>）をログインユーザー専用ストア（<code>CurrentUser\Root</code>）へ登録する際の Windows 標準確認ダイアログです。配布パッケージには公開証明書（<code>copilot-otel-ca.crt</code>）のみが含まれ秘密鍵は含まれないため安全です（もし「いいえ」を押しても、VS Code と Copilot CLI は同時に設定される <code>NODE_EXTRA_CA_CERTS</code> 経由で HTTPS 検証を行えます）。</p>
+      </details>
+
+      <details class="faq">
+        <summary>Q6. 社内プロキシ等ですでに <code>NODE_EXTRA_CA_CERTS</code> を設定しています。上書きで消えませんか？</summary>
+        <p>消えません。<code>install-client.ps1</code> は既存の <code>NODE_EXTRA_CA_CERTS</code> が指す PEM ファイル内の証明書を読み取り、重複を排除した上で <code>copilot-otel-ca.crt</code> と統合した <code>%LOCALAPPDATA%\CopilotTelemetryAdvisor\certs\extra-ca-bundle.pem</code> を生成します。</p>
+      </details>
+
+      <details class="faq">
+        <summary>Q7. <code>settings.json</code> に自分で書いたコメントや設定があるのですが、<code>install-client.bat</code> で消えたり壊れたりしませんか？</summary>
+        <p>消えません。更新前に必ずバックアップ（<code>settings.json.bak-yyyyMMdd-HHmmss</code>）を作成した上で、既存のコメントやフォーマットを維持して対象 5 キーのみを追記・更新し、保存前に JSONC 構文検証を行います。</p>
       </details>
     </section>
 

@@ -882,8 +882,8 @@
       <li><a href="#prereq"><span class="dot" style="background:var(--cat-yellow);"></span>1. 事前準備・前提条件</a></li>
       <li><a href="#step1"><span class="dot" style="background:var(--cat-green);"></span>2. OTel Collector 導入・サービス化</a></li>
       <li><a href="#step2"><span class="dot" style="background:var(--cat-coral);"></span>3. 疎通・マスキング自動検証</a></li>
-      <li><a href="#network"><span class="dot" style="background:var(--cat-purple);"></span>4. 社内集約サーバ公開時の設定</a></li>
-      <li><a href="#step3"><span class="dot" style="background:var(--cat-cyan);"></span>5. SQLite 取り込み・分析・検索</a></li>
+      <li><a href="#network"><span class="dot" style="background:var(--cat-purple);"></span>4. 社内集約（Direct TLS 構築）</a></li>
+      <li><a href="#step3"><span class="dot" style="background:var(--cat-cyan);"></span>5. Phase 2 バッチ・SQLite 分析</a></li>
       <li><a href="#step4"><span class="dot" style="background:var(--cat-pink);"></span>6. AI 改善提案レポート生成</a></li>
       <li><a href="#viz"><span class="dot" style="background:var(--cat-purple);"></span>7. 可視化 HTML レポート &amp; Web UI</a></li>
       <li><a href="#ops"><span class="dot" style="background:var(--cat-green);"></span>8. 週次自動化と保守・障害対応</a></li>
@@ -936,7 +936,7 @@
 
           <rect x="24" y="236" width="164" height="44" rx="22" fill="#e2f2f7" stroke="#8bd0dd"/>
           <text x="106" y="255" text-anchor="middle" font-size="10.5" font-weight="700" fill="#777777">OTLP/HTTP (Port 4318)</text>
-          <text x="106" y="270" text-anchor="middle" font-size="10" fill="#777777">ローカル or 社内限定送信</text>
+          <text x="106" y="270" text-anchor="middle" font-size="10" fill="#777777">ローカル or Direct TLS (HTTPS)</text>
 
           <!-- Layer 2: OTel Collector (Spot Green) -->
           <rect x="244" y="52" width="212" height="228" rx="20" fill="#ffffff" stroke="#91dea9" stroke-width="2"/>
@@ -1111,11 +1111,17 @@ Get-NetTCPConnection -LocalPort 4318 -State Listen | Format-Table LocalAddress, 
       <p>クライアント設定を配布する前に、必ず <code>scripts/test-otlp.ps1</code> を実行し、<strong>API キー・トークンが確実に <code>[REDACTED]</code> 化され、<code>gen_ai.tool.definitions</code> が除去されること</strong>を自動検証します。</p>
 
       <div class="code-wrap">
-        <div class="code-bar"><span>PowerShell — 自動検証スクリプト実行</span><button class="copy-btn" onclick="copyCode(this)">コピー</button></div>
-        <pre><code>.\scripts\test-otlp.ps1</code></pre>
+        <div class="code-bar"><span>PowerShell — 自動検証スクリプト実行（HTTP / Direct TLS 両対応）</span><button class="copy-btn" onclick="copyCode(this)">コピー</button></div>
+        <pre><code># サービス環境変数（出力先・Direct TLS 有効時は https:// と ca.crt）を自動検出して検証
+.\scripts\test-otlp.ps1
+
+# 接続先や CA 証明書を明示指定して検証する場合
+.\scripts\test-otlp.ps1 `
+  -Endpoint "https://copilot-otel.corp.local:4318/v1/traces" `
+  -CaCertPath "C:\ProgramData\copilot-telemetry-advisor\certs\ca.crt"</code></pre>
       </div>
 
-      <p>※ <code>test-otlp.ps1</code> は Windows サービスのレジストリ（<code>COPILOT_OTEL_OUTPUT_PATH</code>）から出力先 JSONL パスを自動検出するため、<code>-DataDir</code> を変更した場合でも引数なしでそのまま検証できます。</p>
+      <p>※ <code>test-otlp.ps1</code> は Windows サービスのレジストリ（<code>COPILOT_OTEL_OUTPUT_PATH</code>・<code>COPILOT_OTEL_LISTEN_ENDPOINT</code>・<code>COPILOT_OTEL_TLS_CERT_FILE</code>）から出力先 JSONL パスおよび Direct TLS の有無（<code>https://</code> と同ディレクトリの <code>ca.crt</code>）を自動検出するため、構築後も引数なしでそのまま検証できます。</p>
 
       <figure class="capture">
         <img src="images/admin-03-test-otlp-masking.png" alt="test-otlp.ps1 全20項目PASSおよびJSONLマスク実データ" onclick="openLightbox(this)">
@@ -1136,14 +1142,14 @@ Get-NetTCPConnection -LocalPort 4318 -State Listen | Format-Table LocalAddress, 
       <div class="sec-head">
         <span class="step-num">4</span>
         <div class="sec-title-group">
-          <span class="sub-en">Network Topology</span>
-          <h2>ローカル検証構成 vs 社内集約サーバ構成（チーム展開時）</h2>
+          <span class="sub-en">Network Topology &amp; Direct TLS</span>
+          <h2>ローカル検証構成 vs 社内集約サーバ構成（Direct TLS 暗号化通信）</h2>
         </div>
       </div>
-      <p>初期状態の <code>otel-collector/config.yaml</code> はセキュリティ優先で <code>127.0.0.1:4318</code>（ローカルループバック限定）に設定されています。複数名の開発者端末から 1 台の社内収集サーバへ集約する場合は、下図のとおり社内ネットワーク保護を行った上でエンドポイントを切り替えます。</p>
+      <p>初期状態の <code>otel-collector/config.yaml</code> はセキュリティ優先で <code>127.0.0.1:4318</code>（ローカルループバック限定・HTTP）に設定されています。複数名の開発者端末から 1 台の社内収集サーバへ集約する場合は、<strong>Direct TLS オーバーレイ（<code>otel-collector/config.tls.yaml</code> ＋ <code>scripts/setup-server-tls.bat</code>）</strong>を使って、リバースプロキシ（IIS / Caddy）や OpenSSL なしで <strong>HTTPS（TLS 1.2 以上）＋ 送信元サブネット制限</strong> を 1 クリック構築できます。</p>
 
       <div class="diagram-box">
-        <svg viewBox="0 0 940 250" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="ローカル検証と社内集約サーバのネットワーク比較図">
+        <svg viewBox="0 0 940 250" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="ローカル検証と社内集約サーバ Direct TLS のネットワーク比較図">
           <defs>
             <marker id="a2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
               <path d="M 0 1 L 10 5 L 0 9 z" fill="#cda1dc"/>
@@ -1168,57 +1174,123 @@ Get-NetTCPConnection -LocalPort 4318 -State Listen | Format-Table LocalAddress, 
           <text x="220" y="186" text-anchor="middle" font-size="11.5" font-weight="700" fill="#777777">ファイアウォール設定不要・即座に検証可能</text>
           <text x="220" y="204" text-anchor="middle" font-size="10.5" fill="#777777">クライアント設定: http://127.0.0.1:4318</text>
 
-          <!-- Right: Team Server -->
+          <!-- Right: Team Server Direct TLS -->
           <rect x="454" y="12" width="476" height="226" rx="20" fill="#faf5fc" stroke="#cda1dc" stroke-width="1.5"/>
           <rect x="454" y="12" width="476" height="34" rx="16" fill="#cda1dc"/>
-          <text x="692" y="34" text-anchor="middle" font-size="12.5" font-weight="700" fill="#ffffff">パターン B: 社内集約サーバ運用（チーム全体収集）</text>
+          <text x="692" y="34" text-anchor="middle" font-size="12.5" font-weight="700" fill="#ffffff">パターン B: 社内集約サーバ（Direct TLS 推奨構成）</text>
 
           <rect x="472" y="60" width="128" height="44" rx="14" fill="#ffffff" stroke="#8bd0dd"/>
           <text x="536" y="86" text-anchor="middle" font-size="11" font-weight="700" fill="#777777">開発者 PC A / B / C</text>
 
           <rect x="472" y="114" width="128" height="36" rx="18" fill="#e2f2f7" stroke="#8bd0dd"/>
-          <text x="536" y="136" text-anchor="middle" font-size="10" font-weight="700" fill="#777777">社内 LAN / VPN 限定</text>
+          <text x="536" y="130" text-anchor="middle" font-size="9.5" font-weight="700" fill="#777777">install-client.bat</text>
+          <text x="536" y="143" text-anchor="middle" font-size="9.5" font-weight="700" fill="#71c6d6">HTTPS (TLS 1.2+)</text>
 
-          <rect x="636" y="60" width="116" height="90" rx="16" fill="#fefcf2" stroke="#f2d36b" stroke-width="1.6"/>
-          <text x="694" y="84" text-anchor="middle" font-size="11" font-weight="700" fill="#777777">FW + TLS終端</text>
-          <text x="694" y="102" text-anchor="middle" font-size="9.5" fill="#777777">社内サブネットのみ許可</text>
-          <text x="694" y="118" text-anchor="middle" font-size="9.5" fill="#777777">HTTPS (IIS / Caddy等)</text>
-          <text x="694" y="134" text-anchor="middle" font-size="9.5" fill="#777777">→ 127.0.0.1:4318 転送</text>
+          <rect x="636" y="60" width="144" height="90" rx="16" fill="#fefcf2" stroke="#f2d36b" stroke-width="1.6"/>
+          <text x="708" y="82" text-anchor="middle" font-size="10.5" font-weight="700" fill="#777777">Windows FW + Direct TLS</text>
+          <text x="708" y="100" text-anchor="middle" font-size="10" font-weight="700" fill="#71c6d6">otelcol-contrib :4318</text>
+          <text x="708" y="117" text-anchor="middle" font-size="9.5" fill="#777777">config.tls.yaml + 社内CA</text>
+          <text x="708" y="134" text-anchor="middle" font-size="9.5" fill="#777777">送信元サブネット限定</text>
 
-          <rect x="782" y="60" width="132" height="90" rx="16" fill="#ffffff" stroke="#91dea9" stroke-width="1.6"/>
-          <text x="848" y="88" text-anchor="middle" font-size="11.5" font-weight="700" fill="#777777">otelcol-contrib</text>
-          <text x="848" y="106" text-anchor="middle" font-size="10.5" font-weight="700" fill="#71c6d6">127.0.0.1:4318</text>
-          <text x="848" y="124" text-anchor="middle" font-size="9.5" fill="#777777">SQLite + CLI 分析</text>
+          <rect x="808" y="60" width="108" height="90" rx="16" fill="#ffffff" stroke="#91dea9" stroke-width="1.6"/>
+          <text x="862" y="88" text-anchor="middle" font-size="10.5" font-weight="700" fill="#777777">traces.jsonl</text>
+          <text x="862" y="108" text-anchor="middle" font-size="10" fill="#777777">SQLite + CLI</text>
+          <text x="862" y="127" text-anchor="middle" font-size="9.5" font-weight="700" fill="#5cb57a">run-phase2.bat</text>
 
           <path d="M 600 82 L 632 82" stroke="#cda1dc" stroke-width="2" marker-end="url(#a2)"/>
-          <path d="M 752 104 L 778 104" stroke="#cda1dc" stroke-width="2" marker-end="url(#a2)"/>
+          <path d="M 780 104 L 804 104" stroke="#cda1dc" stroke-width="2" marker-end="url(#a2)"/>
 
-          <rect x="472" y="164" width="442" height="54" rx="16" fill="#ffffff" stroke="#cda1dc"/>
-          <text x="693" y="185" text-anchor="middle" font-size="11" font-weight="700" fill="#777777">推奨: リバースプロキシで HTTPS 終端し Collector 自体は 127.0.0.1 を維持</text>
-          <text x="693" y="203" text-anchor="middle" font-size="10" fill="#777777">（社内閉域で直接 HTTP 受信する場合のみ config.yaml を サーバLAN IP:4318 へ変更＋FWで送信元制限）</text>
+          <rect x="472" y="164" width="444" height="54" rx="16" fill="#ffffff" stroke="#cda1dc"/>
+          <text x="694" y="185" text-anchor="middle" font-size="10.5" font-weight="700" fill="#777777">推奨: setup-server-tls.bat で Direct TLS（HTTPS）＋配布キットを一括構築</text>
+          <text x="694" y="203" text-anchor="middle" font-size="9.5" fill="#777777">（既存の IIS / Caddy 等で TLS 終端して 127.0.0.1:4318 へ中継する構成も利用可能）</text>
         </svg>
-        <div class="diagram-caption">図 2: ローカル検証構成（パターン A）とチーム集約サーバ構成（パターン B）</div>
+        <div class="diagram-caption">図 2: ローカル検証構成（パターン A）とチーム集約サーバ Direct TLS 構成（パターン B）</div>
       </div>
+
+      <h3>4-1. Direct TLS ワンクリック構築（<code>setup-server-tls.bat</code> / <code>setup-server-tls.ps1</code>）</h3>
+      <p>チーム収集サーバとして運用する場合は、<code>scripts\setup-server-tls.bat</code>（内部で <code>scripts\setup-server-tls.ps1</code> を実行）を使用します。ダブルクリックまたは管理者 PowerShell で実行するだけで、以下を一括で自動化します（OpenSSL やリバースプロキシの追加導入は不要です）。</p>
+      <ol class="steps">
+        <li><strong>プライベートルート CA と SAN 付きサーバ証明書の発行</strong>: <code>C:\ProgramData\copilot-telemetry-advisor\certs\</code> に内部ルート CA（<code>ca.pfx</code> / <code>ca.crt</code>、既定 5 年）と SAN サーバ証明書（<code>server.crt</code> / <code>server.key</code>、既定 825 日）を生成します。SAN にはサーバホスト名（FQDN）・<code>COMPUTERNAME</code>・<code>localhost</code>・<code>127.0.0.1</code>・<code>::1</code>・稼働中の LAN IPv4 アドレスが自動登録されます。秘密鍵（<code>ca.pfx</code> / <code>server.key</code>）の NTFS 権限は <code>SYSTEM</code> と <code>Administrators</code> のみに自動制限されます。</li>
+        <li><strong>Collector の Direct TLS 化と Windows サービス登録</strong>: <code>scripts/setup-otelcol.ps1</code> へ <code>otel-collector/config.yaml</code> と Direct TLS オーバーレイ <code>otel-collector/config.tls.yaml</code>（TLS 1.2 以上必須）を重ねて渡し、<code>CopilotOtelCollector</code> サービスへ環境変数（<code>COPILOT_OTEL_LISTEN_ENDPOINT</code> / <code>COPILOT_OTEL_TLS_CERT_FILE</code> / <code>COPILOT_OTEL_TLS_KEY_FILE</code> / <code>COPILOT_OTEL_OUTPUT_PATH</code>）を注入して起動します。マスキング・属性削除・ローテーション設定は <code>config.yaml</code> をそのまま共有します。</li>
+        <li><strong>Windows ファイアウォール受信制限</strong>: 受信ルール <code>Copilot OTel Collector (Direct TLS 4318)</code> を作成し、<code>Domain,Private</code> プロファイルかつ社内プライベートサブネット（既定は RFC1918: <code>10.0.0.0/8,172.16.0.0/12,192.168.0.0/16</code>）からの TCP 4318 のみ許可します。</li>
+        <li><strong>1 クリック利用者配布パッケージの自動生成</strong>: <code>dist\client-setup\</code> に <code>install-client.bat</code>・<code>install-client.ps1</code>・<code>copilot-otel-ca.crt</code>（公開 CA 証明書のみ）・<code>client-config.json</code>（<code>https://&lt;ServerHost&gt;:4318</code> 等）を出力します。</li>
+        <li><strong>HTTPS 疎通＆マスキング自動検証</strong>: 最後に <code>scripts/test-otlp.ps1</code> を <code>https://&lt;ServerHost&gt;:4318/v1/traces</code> ＋ <code>-CaCertPath</code> 付きで自動実行し、TLS 検証・機密マスク・JSONL 書き出しを一括確認します（<code>-SkipVerify</code> で省略可）。</li>
+      </ol>
+
+      <div class="code-wrap">
+        <div class="code-bar"><span>管理者 PowerShell — Direct TLS サーバ構築コマンド例</span><button class="copy-btn" onclick="copyCode(this)">コピー</button></div>
+        <pre><code>Set-Location C:\work\copilot-telemetry-advisor
+
+# 1. 標準設定で Direct TLS 一括構築（UAC 自動昇格あり・証明書/FW/サービス/配布キット生成）
+.\scripts\setup-server-tls.bat
+
+# 2. 社内 FQDN や許可サブネットを明示指定して構築する場合（推奨）
+.\scripts\setup-server-tls.ps1 `
+  -ServerHost "copilot-otel.corp.local" `
+  -AllowedSubnets "192.168.10.0/24,10.20.0.0/16" `
+  -DataDir "C:\ProgramData\copilot-telemetry-advisor\raw"
+
+# 3. 社内 CA で発行済みの既存 PEM 証明書を使う場合
+.\scripts\setup-server-tls.ps1 `
+  -ServerHost "copilot-otel.corp.local" `
+  -ExistingCertPath "C:\certs\server.crt" `
+  -ExistingKeyPath "C:\certs\server.key" `
+  -ExistingCaCertPath "C:\certs\corp-ca.crt"
+
+# 4. サーバ証明書のみ更新する（CA は維持するため端末側の再設定不要）
+.\scripts\setup-server-tls.ps1 -RenewServerCert</code></pre>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>主なパラメータ</th><th>既定値</th><th>説明</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>-ServerHost</code></td><td>自動検出（FQDN / ホスト名）</td><td>クライアント接続先 URL（<code>https://&lt;ServerHost&gt;:&lt;Port&gt;</code>）および証明書 CN/SAN に使用</td></tr>
+            <tr><td><code>-Port</code> / <code>-BindAddress</code></td><td><code>4318</code> / <code>0.0.0.0</code></td><td>OTLP/HTTPS の待受アドレスとポート番号</td></tr>
+            <tr><td><code>-AdditionalSanHosts</code> / <code>-AdditionalSanIps</code></td><td>空配列</td><td>エイリアス DNS 名や追加 IP アドレスをサーバ証明書の SAN に追加</td></tr>
+            <tr><td><code>-AllowedSubnets</code></td><td><code>10.0.0.0/8,172.16.0.0/12,192.168.0.0/16</code></td><td>Windows ファイアウォールで受信許可する送信元サブネット（カンマ区切り）</td></tr>
+            <tr><td><code>-DataDir</code> / <code>-CertDir</code></td><td><code>C:\ProgramData\copilot-telemetry-advisor\raw</code> / <code>...\certs</code></td><td>JSONL 保存先と生成証明書・秘密鍵の保管先（OneDrive 外）</td></tr>
+            <tr><td><code>-ClientBundleDir</code></td><td><code>dist\client-setup</code></td><td>チーム配布用 1 クリッククライアントパッケージの出力先</td></tr>
+            <tr><td><code>-ExistingCertPath</code> / <code>-ExistingKeyPath</code> / <code>-ExistingCaCertPath</code></td><td>未指定（自動生成）</td><td>社内 PKI 等で用意した既存の PEM サーバ証明書・秘密鍵・公開 CA 証明書を使用</td></tr>
+            <tr><td><code>-RenewServerCert</code> / <code>-RenewCa</code></td><td><code>false</code></td><td>サーバ証明書またはルート CA を強制再発行（<code>-RenewCa</code> 時は端末側へ再配布が必要）</td></tr>
+            <tr><td><code>-SkipFirewall</code> / <code>-SkipVerify</code></td><td><code>false</code></td><td>ファイアウォール設定または末尾の自動疎通検証ステップをスキップ</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>4-2. 開発チームへの 1 クリック配布手順（<code>dist\client-setup\</code>）</h3>
+      <ol class="steps">
+        <li>サーバ構築後に生成された <code>dist\client-setup\</code> フォルダ一式（<code>install-client.bat</code>・<code>install-client.ps1</code>・<code>copilot-otel-ca.crt</code>・<code>client-config.json</code>）を ZIP 圧縮するか、Teams / 社内共有フォルダでチームメンバーへ共有します。</li>
+        <li>各開発者は自身の PC で <strong><code>install-client.bat</code> をダブルクリック</strong>（PC 管理者権限不要）し、完了後に VS Code を再起動するだけで TLS 証明書登録・VS Code / Copilot CLI 設定・HTTPS 疎通確認がすべて完了します。</li>
+      </ol>
 
       <div class="callout danger">
         <strong class="title">&#128274; 社内集約サーバ化時のセキュリティ鉄則</strong>
         <ul>
           <li>インターネットへ 4318 ポートを絶対に公開しないでください。</li>
-          <li>チャット本文（<code>captureContent: true</code>）をネットワーク経由で送信するため、社内集約時は <strong>TLS（HTTPS）リバースプロキシ</strong>経由で <code>127.0.0.1:4318</code> へ中継する構成を推奨します。</li>
-          <li>社内閉域 LAN で直接 <code>otelcol-contrib</code> を待ち受ける場合は、Windows ファイアウォールで送信元を社内開発サブネット（例: <code>10.0.0.0/8</code>）に限定してください。</li>
+          <li>チャット本文（<code>captureContent: true</code>）をネットワーク経由で送信するため、社内集約時は <strong>Direct TLS（<code>setup-server-tls.bat</code>）</strong> または <strong>TLS リバースプロキシ（IIS / Caddy 等）</strong> による HTTPS 暗号化を必須としてください。</li>
+          <li>秘密鍵（<code>ca.pfx</code>・<code>server.key</code>）は絶対にサーバ外へ持ち出したりチームへ配布しないでください。<code>dist/</code>・<code>certs/</code>・<code>*.pfx</code>・<code>*.key</code> は <code>.gitignore</code> により Git 追跡から除外されています。</li>
+          <li><code>-AllowedSubnets</code> で送信元を開発者ネットワークに限定してください（<code>setup-otelcol.ps1</code> 単体で平文待受する場合も必ずファイアウォール制限を併用してください）。</li>
         </ul>
       </div>
 
       <div class="code-wrap">
-        <div class="code-bar"><span>管理者 PowerShell — 社内閉域で直接 4318 受信する場合の Windows Firewall 制限例</span><button class="copy-btn" onclick="copyCode(this)">コピー</button></div>
-        <pre><code># 送信元サブネットを限定して TCP 4318 の受信を許可（例: 192.168.10.0/24）
+        <div class="code-bar"><span>管理者 PowerShell — 参考：手動で Firewall 制限またはリバースプロキシ併用時の確認例</span><button class="copy-btn" onclick="copyCode(this)">コピー</button></div>
+        <pre><code># Direct TLS 構築後に登録された Firewall ルールとポート待受を確認
+Get-NetFirewallRule -DisplayName "Copilot OTel Collector*" | Format-Table DisplayName, Enabled, Profile, Action -AutoSize
+Get-NetTCPConnection -LocalPort 4318 -State Listen | Format-Table LocalAddress, LocalPort, State, OwningProcess -AutoSize
+
+# （任意）特定の社内サブネットのみに手動で限定し直す場合
 New-NetFirewallRule `
   -DisplayName "Copilot OTel Collector (Internal LAN Only)" `
   -Direction Inbound `
   -Protocol TCP `
   -LocalPort 4318 `
   -RemoteAddress "192.168.10.0/24" `
-  -Action Allow</code></pre>
+  -Action Allow `
+  -Profile Domain,Private</code></pre>
       </div>
     </section>
 
@@ -1231,10 +1303,75 @@ New-NetFirewallRule `
           <h2>SQLite 取り込み・分析・全文検索・パージ実行（Phase 2）</h2>
         </div>
       </div>
-      <p>収集された JSONL ファイル群を <code>CopilotTelemetryAdvisor.Cli</code> で SQLite（WAL モード＋FTS5）へ取り込み、モデル別集計と非効率セッション上位 5〜10% を抽出します。</p>
+      <p>収集された JSONL ファイル群を <code>CopilotTelemetryAdvisor.Cli</code> で SQLite（WAL モード＋FTS5）へ取り込み、モデル別集計と非効率セッション上位 5〜10% を抽出します。日常・定期運用では <strong>Phase 2 一括バッチ（<code>scripts/run-phase2.bat</code> / <code>scripts/run-phase2.ps1</code>）</strong> を使うと、ビルドから統計確認までを 1 コマンドで実行できます。</p>
+
+      <h3>5-1. Phase 2 一括バッチ実行（推奨：<code>run-phase2.bat</code> / <code>run-phase2.ps1</code>）</h3>
+      <p><code>scripts\run-phase2.bat</code>（PowerShell 本体: <code>scripts\run-phase2.ps1</code>）は、Phase 3 の LLM API を一切呼び出さずに（API キー不要）、以下の Phase 2 全工程を 1 回のビルドで連続実行します。</p>
+      <ol class="steps">
+        <li><strong>単一ビルド</strong>: <code>CopilotTelemetryAdvisor.Cli</code> を 1 回ビルド（<code>-ExePath</code> または <code>-NoBuild</code> 指定時はスキップ）。</li>
+        <li><strong>取り込み・自動パージ・分析（<code>weekly --skip-advise --purge-expired</code>）</strong>: <code>.jsonl</code> / <code>.jsonl.gz</code> の差分 <code>ingest</code>、保持期間超過レコードの自動削除（<code>-SkipPurge</code> で無効化可）、<code>chat</code> スパン限定集計・非効率上位抽出（<code>analysis-*.json</code> ＋ <code>summary-*.md</code> 出力）を実行。<code>-HtmlOut</code> 指定時は Phase 4 単一 HTML レポートも同時生成します。</li>
+        <li><strong>DB 健全性確認（<code>stats</code>）</strong>: DB / WAL サイズ、追跡ファイル数、総セッション・スパン数、加重キャッシュ率を表示（<code>-SkipStats</code> でスキップ可）。</li>
+      </ol>
+
+      <div class="callout success">
+        <strong class="title">&#128269; Windows サービス出力先（<code>COPILOT_OTEL_OUTPUT_PATH</code>）の自動検出</strong>
+        <code>-RawDir</code> や <code>.env</code> / 環境変数（<code>CTA_RAW_DIR</code>・<code>COPILOT_OTEL_OUTPUT_PATH</code>）が未設定で、かつ <code>.\data\raw</code> に JSONL が存在しない場合、<code>run-phase2.ps1</code> は Windows サービス <code>CopilotOtelCollector</code> のレジストリ設定から JSONL 出力フォルダ（例: <code>C:\ProgramData\copilot-telemetry-advisor\raw</code>）を自動検出して取り込み対象にします。
+      </div>
 
       <div class="code-wrap">
-        <div class="code-bar"><span>PowerShell — Phase 2 基本コマンド一式</span><button class="copy-btn" onclick="copyCode(this)">コピー</button></div>
+        <div class="code-bar"><span>PowerShell — Phase 2 一括バッチ実行例（run-phase2.bat / run-phase2.ps1）</span><button class="copy-btn" onclick="copyCode(this)">コピー</button></div>
+        <pre><code>Set-Location C:\work\copilot-telemetry-advisor
+
+# 1. 基本実行（サービス出力先を自動検出し、直近 7 日間を集計・期限切れ削除・DB統計表示）
+.\scripts\run-phase2.bat
+
+# 2. DB・出力先・VACUUM・チーム共有 HTML レポート同時出力を指定して実行
+.\scripts\run-phase2.ps1 `
+  -DbPath "C:\ProgramData\copilot-telemetry-advisor\telemetry.db" `
+  -OutDir ".\output" `
+  -Days 7 `
+  -Vacuum `
+  -HtmlOut ".\output\team-report.html"
+
+# 3. 期間・上位抽出率を明示指定（例: サンプル検証時）
+.\scripts\run-phase2.ps1 `
+  -RawDir "$env:TEMP\cta-demo\raw" `
+  -DbPath "$env:TEMP\cta-demo\demo.db" `
+  -OutDir "$env:TEMP\cta-demo\out" `
+  -From "2026-12-01" -To "2026-12-03" -TopPercent 30
+
+# 4. 事前 publish 済みバイナリを使ってビルドなしで高速実行＋ログ保存（定期バッチ向け）
+.\scripts\run-phase2.bat `
+  -ExePath "C:\ProgramData\copilot-telemetry-advisor\bin\CopilotTelemetryAdvisor.Cli.exe" `
+  -DbPath "C:\ProgramData\copilot-telemetry-advisor\telemetry.db" `
+  -OutDir "C:\ProgramData\copilot-telemetry-advisor\output" `
+  -Vacuum `
+  -LogFile "C:\ProgramData\copilot-telemetry-advisor\logs\phase2-batch.log"</code></pre>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>主なオプション（<code>.bat</code> / <code>.ps1</code> 共通）</th><th>既定値</th><th>説明</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>-RawDir</code> / <code>-DbPath</code> / <code>-OutDir</code></td><td>設定値 / 自動検出</td><td>収集 JSONL フォルダ・SQLite DB・レポート出力先をそれぞれ上書き</td></tr>
+            <tr><td><code>-Days</code> / <code>-From</code> / <code>-To</code></td><td>直近 7 日</td><td>分析対象期間を指定（<code>-From</code> / <code>-To</code> は <code>yyyy-MM-dd</code> 等）</td></tr>
+            <tr><td><code>-TopPercent</code></td><td><code>10</code> (%)</td><td>非効率セッションの上位抽出割合を指定</td></tr>
+            <tr><td><code>-RetentionDays</code> / <code>-SkipPurge</code> / <code>-Vacuum</code></td><td><code>90</code> 日 / 有効 / 無効</td><td>自動パージ保持日数、自動パージの無効化、削除後の WAL チェックポイント＋<code>VACUUM</code> 実行</td></tr>
+            <tr><td><code>-HtmlOut</code> / <code>-AdvicePath</code> / <code>-NoAdvice</code></td><td>未出力</td><td>同時に Phase 4 単一 HTML レポートを出力（既定は最新 <code>advice-*.md</code> 埋込、<code>-NoAdvice</code> で省略）</td></tr>
+            <tr><td><code>-ExePath</code> / <code>-NoBuild</code> / <code>-Configuration</code></td><td><code>Release</code> ビルド</td><td><code>dotnet publish</code> 済み EXE を直接実行（ビルド不要）または <code>dotnet run --no-build</code> を使用</td></tr>
+            <tr><td><code>-SkipStats</code> / <code>-ServiceName</code></td><td><code>false</code> / <code>CopilotOtelCollector</code></td><td>末尾の <code>stats</code> 実行を省略／出力フォルダ自動検出対象のサービス名を指定</td></tr>
+            <tr><td><code>-LogFile</code> / <code>-PauseOnExit</code></td><td>未指定 / <code>false</code></td><td>標準出力・エラーを UTF-8（BOM なし）でログ保存／終了時 Enter 待機</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>5-2. 個別サブコマンド実行（手動・検索・パージ確認用）</h3>
+      <p>全文検索やドライランパージ、単発の集計確認を行いたい場合は、各サブコマンドを直接実行することもできます。</p>
+
+      <div class="code-wrap">
+        <div class="code-bar"><span>PowerShell — Phase 2 個別サブコマンド一覧</span><button class="copy-btn" onclick="copyCode(this)">コピー</button></div>
         <pre><code># 1. JSONL を SQLite へ冪等差分取り込み（90日超過データの自動パージ付き）
 dotnet run --project src/CopilotTelemetryAdvisor.Cli -- ingest `
   --raw-dir "C:\ProgramData\copilot-telemetry-advisor\raw" `
@@ -1247,12 +1384,16 @@ dotnet run --project src/CopilotTelemetryAdvisor.Cli -- analyze `
   --db "C:\ProgramData\copilot-telemetry-advisor\telemetry.db" `
   --out-dir ".\output"
 
-# 3. 日本語・英語のチャット本文を FTS5 全文検索（2文字以下は自動で LIKE 検索）
+# 3. DB のサイズ・稼働統計・加重キャッシュヒット率を確認（--json 出力にも対応）
+dotnet run --project src/CopilotTelemetryAdvisor.Cli -- stats `
+  --db "C:\ProgramData\copilot-telemetry-advisor\telemetry.db"
+
+# 4. 日本語・英語のチャット本文を FTS5 全文検索（2文字以下は自動で LIKE 検索）
 dotnet run --project src/CopilotTelemetryAdvisor.Cli -- search `
   --query "トークン検証" `
   --db "C:\ProgramData\copilot-telemetry-advisor\telemetry.db"
 
-# 4. 保持期間超過レコードの手動パージ（まず --dry-run で件数確認 → --vacuum で最適化）
+# 5. 保持期間超過レコードの手動パージ（まず --dry-run で件数確認 → --vacuum で最適化）
 dotnet run --project src/CopilotTelemetryAdvisor.Cli -- purge --retention-days 90 --dry-run
 dotnet run --project src/CopilotTelemetryAdvisor.Cli -- purge --retention-days 90 --vacuum</code></pre>
       </div>
@@ -1406,22 +1547,22 @@ dotnet run --project src/CopilotTelemetryAdvisor.Cli -- serve `
           <rect x="10" y="24" width="160" height="84" rx="20" fill="#f3fcf6" stroke="#91dea9" stroke-width="2"/>
           <text x="90" y="52" text-anchor="middle" font-size="12" font-weight="700" fill="#777777">常時稼働</text>
           <text x="90" y="72" text-anchor="middle" font-size="11" fill="#777777">CopilotOtelCollector</text>
-          <text x="90" y="90" text-anchor="middle" font-size="10" fill="#777777">自動マスク＋JSONL保存</text>
+          <text x="90" y="90" text-anchor="middle" font-size="10" fill="#777777">Direct TLS＋自動マスク</text>
 
           <rect x="196" y="24" width="160" height="84" rx="20" fill="#f0f9fa" stroke="#8bd0dd" stroke-width="2"/>
-          <text x="276" y="52" text-anchor="middle" font-size="12" font-weight="700" fill="#71c6d6">毎日 02:00</text>
-          <text x="276" y="72" text-anchor="middle" font-size="11" fill="#777777">cli ingest --purge-expired</text>
-          <text x="276" y="90" text-anchor="middle" font-size="10" fill="#777777">SQLite差分蓄積＋90日削除</text>
+          <text x="276" y="52" text-anchor="middle" font-size="11.5" font-weight="700" fill="#71c6d6">毎日 02:00 (Phase 2)</text>
+          <text x="276" y="72" text-anchor="middle" font-size="11" fill="#777777">run-phase2.bat</text>
+          <text x="276" y="90" text-anchor="middle" font-size="10" fill="#777777">取込＋90日削除＋集計＋統計</text>
 
           <rect x="382" y="24" width="160" height="84" rx="20" fill="#faf5fc" stroke="#cda1dc" stroke-width="2"/>
-          <text x="462" y="52" text-anchor="middle" font-size="12" font-weight="700" fill="#777777">毎週月曜 08:00</text>
-          <text x="462" y="72" text-anchor="middle" font-size="11" fill="#777777">cli analyze --days 7</text>
-          <text x="462" y="90" text-anchor="middle" font-size="10" fill="#777777">上位10%抽出＋KPI集計</text>
+          <text x="462" y="52" text-anchor="middle" font-size="11.5" font-weight="700" fill="#777777">毎週月曜 08:00</text>
+          <text x="462" y="72" text-anchor="middle" font-size="11" fill="#777777">cli weekly --days 7</text>
+          <text x="462" y="90" text-anchor="middle" font-size="10" fill="#777777">分析＋AI提案＋HTML出力</text>
 
           <rect x="568" y="24" width="154" height="84" rx="20" fill="#fdf5fa" stroke="#e383a8" stroke-width="2"/>
-          <text x="645" y="52" text-anchor="middle" font-size="12" font-weight="700" fill="#e383a8">毎週月曜 08:05</text>
-          <text x="645" y="72" text-anchor="middle" font-size="11" fill="#777777">cli advise --repo ...</text>
-          <text x="645" y="90" text-anchor="middle" font-size="10" fill="#777777">改善差分レポート生成</text>
+          <text x="645" y="52" text-anchor="middle" font-size="11.5" font-weight="700" fill="#e383a8">レポート確認</text>
+          <text x="645" y="72" text-anchor="middle" font-size="10.5" fill="#777777">team-report.html</text>
+          <text x="645" y="90" text-anchor="middle" font-size="10" fill="#777777">共有＋Web UI 詳細調査</text>
 
           <rect x="748" y="24" width="162" height="84" rx="20" fill="#fefcf2" stroke="#f2d36b" stroke-width="2"/>
           <text x="829" y="52" text-anchor="middle" font-size="12" font-weight="700" fill="#777777">週次定例</text>
@@ -1436,6 +1577,26 @@ dotnet run --project src/CopilotTelemetryAdvisor.Cli -- serve `
         <div class="diagram-caption">図 3: 推奨の週次改善運用サイクル（Windows タスクスケジューラ連携）</div>
       </div>
 
+      <h3>Windows タスクスケジューラ登録例（Phase 2 日次バッチ自動化）</h3>
+      <p>常時定期実行する環境では、先に <code>dotnet publish</code> で実行ファイルを固定パスへ配置し、タスクスケジューラから <code>scripts\run-phase2.bat</code>（<code>-ExePath</code> ＋ <code>-LogFile</code> 指定）を呼び出す構成を推奨します。</p>
+      <div class="code-wrap">
+        <div class="code-bar"><span>管理者 PowerShell — リリース配置と Phase 2 バッチのタスクスケジューラ登録</span><button class="copy-btn" onclick="copyCode(this)">コピー</button></div>
+        <pre><code># 1. リリースビルド作成（定期バッチ高速化・ソースビルドロック回避）
+dotnet publish src/CopilotTelemetryAdvisor.Cli -c Release -o "C:\ProgramData\copilot-telemetry-advisor\bin"
+
+# 2. 毎日 02:00 に Phase 2 バッチ（ingest → 自動パージ → analyze → stats）を実行登録
+$action = New-ScheduledTaskAction `
+  -Execute "C:\work\copilot-telemetry-advisor\scripts\run-phase2.bat" `
+  -Argument '-ExePath "C:\ProgramData\copilot-telemetry-advisor\bin\CopilotTelemetryAdvisor.Cli.exe" -DbPath "C:\ProgramData\copilot-telemetry-advisor\telemetry.db" -OutDir "C:\ProgramData\copilot-telemetry-advisor\output" -Vacuum -LogFile "C:\ProgramData\copilot-telemetry-advisor\logs\phase2.log"' `
+  -WorkingDirectory "C:\work\copilot-telemetry-advisor"
+$trigger = New-ScheduledTaskTrigger -Daily -At 02:00
+Register-ScheduledTask `
+  -TaskName "CopilotTelemetry-Phase2Batch" `
+  -Action $action `
+  -Trigger $trigger `
+  -Description "Copilot Telemetry Advisor Phase 2 daily ingest, purge, analyze, and stats"</code></pre>
+      </div>
+
       <h3>保守コマンド早見表</h3>
       <div class="table-wrap">
         <table>
@@ -1443,7 +1604,11 @@ dotnet run --project src/CopilotTelemetryAdvisor.Cli -- serve `
             <tr><th>用途</th><th>コマンド（管理者 PowerShell）</th></tr>
           </thead>
           <tbody>
+            <tr><td>Direct TLS サーバ構築・設定再反映</td><td><code>.\scripts\setup-server-tls.bat</code>（または <code>.\scripts\setup-server-tls.ps1 -ServerHost &lt;FQDN&gt; -AllowedSubnets &lt;CIDR&gt;</code>）</td></tr>
+            <tr><td>Direct TLS サーバ証明書のみ更新</td><td><code>.\scripts\setup-server-tls.ps1 -RenewServerCert</code>（CA 不変のためクライアント再配布不要）</td></tr>
+            <tr><td>Direct TLS ルート CA 再発行</td><td><code>.\scripts\setup-server-tls.ps1 -RenewCa</code>（更新後 <code>dist\client-setup\</code> を端末へ再配布）</td></tr>
             <tr><td><code>config.yaml</code> 変更後の再検証＆反映</td><td><code>.\scripts\setup-otelcol.ps1</code> 実行後、<code>Restart-Service CopilotOtelCollector</code></td></tr>
+            <tr><td>Phase 2 日次バッチ手動実行</td><td><code>.\scripts\run-phase2.bat -Vacuum</code>（または <code>-ExePath</code> 指定）</td></tr>
             <tr><td>サービスログ確認</td><td>イベントビューアー → 「Windows ログ」→「Application」で <code>CopilotOtelCollector</code> を確認</td></tr>
             <tr><td>サービス停止・アンインストール</td><td><code>.\scripts\setup-otelcol.ps1 -UnregisterService</code></td></tr>
             <tr><td>リリースビルド作成（定期バッチ高速化）</td><td><code>dotnet publish src/CopilotTelemetryAdvisor.Cli -c Release -o C:\ProgramData\copilot-telemetry-advisor\bin</code></td></tr>
@@ -1460,8 +1625,9 @@ dotnet run --project src/CopilotTelemetryAdvisor.Cli -- serve `
           <tbody>
             <tr><td>サービスが起動直後に停止する</td><td>出力先ディレクトリが存在しないか権限不足。<code>.\scripts\setup-otelcol.ps1</code> で <code>validate</code> 結果を確認し、<code>-DataDir</code> をローカルパス（例: <code>C:\ProgramData\...</code>）へ設定してください。</td></tr>
             <tr><td><code>test-otlp.ps1</code> が接続エラーになる</td><td><code>Get-Service CopilotOtelCollector</code> で稼働確認。別プロセスが 4318 ポートを占有していないか <code>Get-NetTCPConnection -LocalPort 4318</code> で確認してください。</td></tr>
-            <tr><td>クライアント PC から届かない（集約サーバ構成）</td><td><code>config.yaml</code> が <code>127.0.0.1:4318</code> のままか、Windows ファイアウォールで TCP 4318 が遮断されています。Step 4 の構成を確認してください。</td></tr>
-            <tr><td><code>advise</code> で API キーエラーになる</td><td>リポジトリ直下の <code>.env</code>（またはシステム環境変数）に <code>CTA_OPENAI_API_KEY</code> / <code>CTA_AZURE_OPENAI_API_KEY</code> が設定されているか確認してください（<code>--dry-run-prompt</code> は API キー不要）。</td></tr>
+            <tr><td>クライアント PC から HTTPS 送信できない（証明書・FW エラー）</td><td>① <code>Get-NetFirewallRule -DisplayName "Copilot OTel Collector*"</code> で許可サブネットを確認（必要に応じ <code>-AllowedSubnets</code> で再構築）。② クライアント側で接続するホスト名/IP が証明書 SAN に含まれるか確認（別名や VPN IP 追加時は <code>-AdditionalSanHosts</code> / <code>-AdditionalSanIps</code> ＋ <code>-RenewServerCert</code> で再発行）。③ クライアント側で <code>install-client.bat</code> 実行後に VS Code の<strong>全ウィンドウを閉じて再起動</strong>したか確認してください。</td></tr>
+            <tr><td><code>run-phase2.bat</code> で JSONL が 0 件のまま取り込まれない</td><td><code>.\data\raw</code> や <code>.env</code>（<code>CTA_RAW_DIR</code>）が別パスを指していないか確認し、必要に応じて <code>-RawDir "C:\ProgramData\copilot-telemetry-advisor\raw"</code> を明示指定してください。</td></tr>
+            <tr><td><code>advise</code> で API キーエラーになる</td><td>リポジトリ直下の <code>.env</code>（またはシステム環境変数）に <code>CTA_OPENAI_API_KEY</code> / <code>CTA_AZURE_OPENAI_API_KEY</code> が設定されているか確認してください（<code>--dry-run-prompt</code> および <code>run-phase2.bat</code> は API キー不要）。</td></tr>
           </tbody>
         </table>
       </div>

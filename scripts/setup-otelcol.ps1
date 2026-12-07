@@ -329,6 +329,7 @@ if ($RegisterService) {
     $failureOut = & sc.exe failure $ServiceName reset= 86400 actions= restart/15000/restart/30000/restart/60000 2>&1
     if ($LASTEXITCODE -ne 0) {
         Write-Warning "Failed to configure service recovery actions via sc.exe failure (exit $LASTEXITCODE): $failureOut"
+        $global:LASTEXITCODE = 0
     }
 
     # Inject service-scoped environment variables
@@ -389,3 +390,5 @@ if ($RegisterService) {
     Write-Host "To register & start as a Windows Service (Administrator PowerShell):" -ForegroundColor Yellow
     Write-Host "  .\scripts\setup-otelcol.ps1 -RegisterService" -ForegroundColor Cyan
 }
+
+exit 0

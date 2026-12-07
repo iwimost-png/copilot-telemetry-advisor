@@ -7,155 +7,481 @@
   <title>GitHub Copilot 利用分析レポート（チーム共有用）</title>
   <style>
 :root {
-  --bg: #f5f7fb;
-  --surface: #ffffff;
-  --border: #e2e8f0;
-  --text: #0f172a;
-  --muted: #64748b;
-  --accent: #2563eb;
-  --good: #059669;
-  --warn: #d97706;
-  --bad: #dc2626;
-  --code-bg: #f1f5f9;
+  --c-bg: #ffffff;
+  --c-primary: #8bd0dd;
+  --c-dial-primary: #71c6d6;
+  --c-pagetheme-sub: #e383a8;
+  --c-sanrio-plus: #e83767;
+  --c-sanrio-plus-a: #ec7996;
+
+  --c-primary-c: #f0f9fa;
+  --c-primary-b: #e2f2f7;
+  --c-primary-a: #b5e5ef;
+  --c-surface-pink: #fdf5fa;
+  --c-surface-pink-border: #f5c6da;
+  --c-surface-gray-light: #f7f7f7;
+  --c-surface-gray: #dddddd;
+
+  --c-text-main: #777777;
+
+  --cat-cyan: #8bd0dd;
+  --cat-pink: #e383a8;
+  --cat-purple: #cda1dc;
+  --cat-yellow: #f2d36b;
+  --cat-green: #91dea9;
+  --cat-coral: #f08080;
+
+  --shadow-1: 0 2px 6px rgba(0, 0, 0, 0.06);
+  --shadow-2: 0 4px 12px rgba(0, 0, 0, 0.10);
+  --radius-card: 20px;
+  --radius-card-lg: 24px;
+  --radius-pill: 80px;
 }
-* { box-sizing: border-box; }
+* { box-sizing: border-box; margin: 0; padding: 0; }
 body {
   margin: 0;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Yu Gothic UI", "Meiryo", Roboto, sans-serif;
-  background: var(--bg);
-  color: var(--text);
-  line-height: 1.55;
+  font-family: "Noto Sans JP", sans-serif;
+  font-size: 15px;
+  font-weight: 400;
+  line-height: 1.8;
+  letter-spacing: 0.125em;
+  color: var(--c-text-main);
+  background: var(--c-bg);
+  font-feature-settings: normal;
+  overflow-wrap: break-word;
+  word-break: normal;
 }
-.container { max-width: 1240px; margin: 0 auto; padding: 24px 20px 48px; }
-.report-header {
-  background: linear-gradient(135deg, #0f172a 0%, #1e3a8a 100%);
-  color: #f8fafc;
-  border-radius: 14px;
-  padding: 24px 28px;
-  margin-bottom: 24px;
-  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.12);
+
+/* Full-width Pastel Hero */
+.hero {
+  width: 100%;
+  background: linear-gradient(135deg, var(--c-primary-c) 0%, var(--c-primary-b) 55%, var(--c-surface-pink) 100%);
+  border-bottom: 3px solid var(--c-primary-a);
+  padding: 32px 24px 36px;
 }
-.header-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
-.report-header h1 { margin: 0 0 6px; font-size: 1.65rem; letter-spacing: -0.01em; }
-.subtitle { margin: 0; color: #cbd5e1; font-size: 0.92rem; }
-.header-meta { text-align: right; font-size: 0.85rem; color: #cbd5e1; }
-.pill-row { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; margin-top: 8px; }
-.pill { display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 0.76rem; font-weight: 600; }
-.pill-info { background: rgba(59, 130, 246, 0.25); color: #dbeafe; border: 1px solid rgba(147, 197, 253, 0.35); }
-.pill-safe { background: rgba(16, 185, 129, 0.25); color: #d1fae5; border: 1px solid rgba(110, 231, 183, 0.35); }
-.section { margin-bottom: 28px; }
-.section h2 {
-  font-size: 1.2rem; margin: 0 0 14px; padding-left: 10px;
-  border-left: 4px solid var(--accent); color: #0f172a;
+.hero-inner {
+  max-width: 1200px;
+  margin: 0 auto;
+  background: var(--c-bg);
+  border: 1px solid var(--c-primary-a);
+  border-radius: var(--radius-card-lg);
+  padding: 26px 30px;
+  box-shadow: var(--shadow-1);
 }
-.card {
-  background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
-  padding: 18px 20px; box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+.header-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 18px;
+  flex-wrap: wrap;
 }
-.card h3 { margin: 0 0 12px; font-size: 0.98rem; color: #1e293b; }
-.mt-16 { margin-top: 16px; }
-.kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(185px, 1fr)); gap: 14px; }
+.role-badge {
+  display: inline-flex;
+  align-items: center;
+  background: var(--c-primary-c);
+  border: 1px solid var(--c-primary);
+  color: var(--c-dial-primary);
+  padding: 6px 16px;
+  border-radius: var(--radius-pill);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: 0.05em;
+  margin-bottom: 10px;
+}
+.hero h1 {
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: 0.083em;
+  color: var(--c-text-main);
+  margin: 0 0 8px;
+}
+.subtitle {
+  margin: 0;
+  color: var(--c-text-main);
+  font-size: 14px;
+  line-height: 1.6;
+  letter-spacing: 0.05em;
+}
+.header-meta {
+  text-align: right;
+  font-size: 12px;
+  line-height: 1.5;
+  letter-spacing: normal;
+  color: var(--c-text-main);
+  flex-shrink: 0;
+}
+.meta-date { font-weight: 700; background: var(--c-surface-gray-light); border: 1px solid var(--c-surface-gray); padding: 6px 14px; border-radius: var(--radius-pill); }
+.pill-row { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-start; margin-top: 14px; }
+.pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 14px;
+  border-radius: var(--radius-pill);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: normal;
+}
+.pill-cyan { background: var(--c-primary-c); color: var(--c-dial-primary); border: 1px solid var(--c-primary-a); }
+.pill-green { background: #f3fcf6; color: #5cb57a; border: 1px solid #bfeccf; }
+.pill-pink { background: var(--c-surface-pink); color: var(--c-pagetheme-sub); border: 1px solid var(--c-surface-pink-border); }
+
+.container {
+  max-width: 1200px;
+  margin: 40px auto 64px;
+  padding: 0 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 36px;
+}
+
+/* Theme Sections (6 Sanrio Category Colors) */
+section.card {
+  --theme: var(--cat-cyan);
+  --theme-soft: var(--c-primary-c);
+  --theme-border: var(--c-primary-a);
+  --theme-label: var(--c-dial-primary);
+  --theme-badge-fg: #ffffff;
+
+  background: var(--c-bg);
+  border: 1px solid var(--c-surface-gray);
+  border-top: 6px solid var(--theme);
+  border-radius: var(--radius-card);
+  padding: 28px;
+  box-shadow: var(--shadow-1);
+}
+section.card[data-theme="cyan"]   { --theme: var(--cat-cyan);   --theme-soft: #f0f9fa; --theme-border: #b5e5ef; --theme-label: #71c6d6; --theme-badge-fg: #ffffff; }
+section.card[data-theme="pink"]   { --theme: var(--cat-pink);   --theme-soft: #fdf5fa; --theme-border: #f5c6da; --theme-label: #e383a8; --theme-badge-fg: #ffffff; }
+section.card[data-theme="purple"] { --theme: var(--cat-purple); --theme-soft: #faf5fc; --theme-border: #e6cef0; --theme-label: #b07cc4; --theme-badge-fg: #ffffff; }
+section.card[data-theme="yellow"] { --theme: var(--cat-yellow); --theme-soft: #fefcf2; --theme-border: #f5e29e; --theme-label: #777777; --theme-badge-fg: #777777; }
+section.card[data-theme="green"]  { --theme: var(--cat-green);  --theme-soft: #f3fcf6; --theme-border: #bfeccf; --theme-label: #5cb57a; --theme-badge-fg: #ffffff; }
+section.card[data-theme="coral"]  { --theme: var(--cat-coral);  --theme-soft: #fdf5fa; --theme-border: #f6bebe; --theme-label: #e67272; --theme-badge-fg: #ffffff; }
+
+.sec-head {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-bottom: 22px;
+  padding-bottom: 14px;
+  border-bottom: 2px solid var(--theme-soft);
+}
+.step-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  height: 44px;
+  padding: 0 14px;
+  border-radius: var(--radius-pill);
+  background: var(--theme);
+  color: var(--theme-badge-fg);
+  font-weight: 700;
+  font-size: 16px;
+  line-height: 1.2;
+  letter-spacing: normal;
+  flex-shrink: 0;
+}
+.sec-title-group { display: flex; flex-direction: column; gap: 4px; }
+.sub-en {
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: normal;
+  color: var(--theme-label);
+  text-transform: uppercase;
+}
+.sec-head h2 {
+  font-size: 22.5px;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: 0.083em;
+  color: var(--c-text-main);
+  margin: 0;
+}
+.sub-card {
+  background: var(--c-bg);
+  border: 1px solid var(--c-surface-gray);
+  border-radius: var(--radius-card);
+  padding: 20px;
+  box-shadow: var(--shadow-1);
+}
+.sub-card h3 {
+  margin: 0 0 14px;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: 0.08em;
+  color: var(--c-text-main);
+  padding-left: 12px;
+  border-left: 4px solid var(--theme);
+}
+.mt-16 { margin-top: 20px; }
+
+/* KPI Cards */
+.kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 14px; }
 .kpi-card {
-  background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
-  padding: 16px 18px; border-top: 3px solid var(--accent);
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+  background: var(--c-primary-c);
+  border: 1px solid var(--c-primary-a);
+  border-top: 4px solid var(--cat-cyan);
+  border-radius: var(--radius-card);
+  padding: 16px 18px;
+  box-shadow: var(--shadow-1);
 }
-.kpi-card.kpi-good { border-top-color: var(--good); }
-.kpi-card.kpi-warn { border-top-color: var(--warn); }
-.kpi-card.kpi-bad { border-top-color: var(--bad); }
-.kpi-label { font-size: 0.8rem; color: var(--muted); font-weight: 600; }
-.kpi-value { font-size: 1.65rem; font-weight: 700; margin: 4px 0; letter-spacing: -0.02em; }
-.kpi-sub { font-size: 0.78rem; color: var(--muted); }
-.chart-grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 16px; }
+.kpi-card.kpi-good { background: #f3fcf6; border-color: #bfeccf; border-top-color: var(--cat-green); }
+.kpi-card.kpi-warn { background: #fefcf2; border-color: #f5e29e; border-top-color: var(--cat-yellow); }
+.kpi-card.kpi-bad  { background: var(--c-surface-pink); border-color: #f6bebe; border-top-color: var(--cat-coral); }
+.kpi-label { font-size: 12px; color: var(--theme-label); font-weight: 700; line-height: 1.2; letter-spacing: normal; }
+.kpi-card.kpi-good .kpi-label { color: #5cb57a; }
+.kpi-card.kpi-warn .kpi-label { color: #777777; }
+.kpi-card.kpi-bad  .kpi-label { color: #e67272; }
+.kpi-value { font-size: 24px; font-weight: 700; line-height: 1.3; letter-spacing: normal; margin: 6px 0 4px; color: var(--c-text-main); }
+.kpi-sub { font-size: 11px; color: var(--c-text-main); line-height: 1.4; letter-spacing: normal; }
+
+.chart-grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 18px; }
 .chart-box { position: relative; height: 290px; width: 100%; }
 .chart-box-tall { height: 340px; }
 .chart-box-short { height: 220px; }
+
 .cat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; }
+.cat-card { background: var(--theme-soft); border-color: var(--theme-border); }
 .cat-title { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
-.cat-val { font-size: 1.5rem; font-weight: 700; }
-.cat-sub { font-size: 0.82rem; color: var(--muted); margin-top: 2px; }
-.unit { font-size: 0.85rem; font-weight: 500; color: var(--muted); }
-.pattern-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; }
-.pattern-card { border-left: 4px solid #f59e0b; }
-.pattern-id { font-size: 0.74rem; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
-.pattern-name { font-size: 0.95rem; font-weight: 700; margin: 4px 0 8px; }
-.pattern-count { font-size: 1.45rem; font-weight: 700; }
-.pattern-ratio { font-size: 0.84rem; color: var(--muted); margin-top: 2px; }
+.cat-val { font-size: 22px; font-weight: 700; line-height: 1.3; letter-spacing: normal; color: var(--c-text-main); }
+.cat-sub { font-size: 12px; color: var(--c-text-main); margin-top: 4px; letter-spacing: normal; }
+.unit { font-size: 12px; font-weight: 500; color: var(--c-text-main); }
+
+.pattern-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; }
+.pattern-card {
+  background: var(--theme-soft);
+  border-color: var(--theme-border);
+  border-left: 5px solid var(--cat-coral);
+}
+.pattern-id { font-size: 11px; font-weight: 700; color: #e67272; font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; letter-spacing: normal; }
+.pattern-name { font-size: 15px; font-weight: 700; line-height: 1.3; margin: 6px 0 8px; letter-spacing: 0.05em; color: var(--c-text-main); }
+.pattern-count { font-size: 22px; font-weight: 700; line-height: 1.3; letter-spacing: normal; color: var(--c-text-main); }
+.pattern-ratio { font-size: 12px; color: var(--c-text-main); margin-top: 4px; letter-spacing: normal; }
+
 .privacy-callout {
-  background: #ecfdf5; border: 1px solid #a7f3d0; color: #065f46;
-  padding: 10px 14px; border-radius: 8px; font-size: 0.86rem; margin: 0 0 14px;
+  background: #f3fcf6;
+  border: 1px solid #bfeccf;
+  border-left: 6px solid var(--cat-green);
+  color: var(--c-text-main);
+  padding: 12px 18px;
+  border-radius: var(--radius-card);
+  font-size: 13px;
+  line-height: 1.7;
+  letter-spacing: 0.05em;
+  margin: 0 0 18px;
+  box-shadow: var(--shadow-1);
 }
-.table-wrap { overflow-x: auto; }
-table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
-th, td { padding: 8px 10px; border-bottom: 1px solid var(--border); text-align: left; }
-th { background: #f8fafc; font-weight: 600; color: #334155; white-space: nowrap; }
+
+/* Tables */
+.table-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--c-surface-gray);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-1);
+}
+table { width: 100%; border-collapse: collapse; font-size: 13px; line-height: 1.6; letter-spacing: 0.02em; color: var(--c-text-main); }
+th, td {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--c-surface-gray);
+  border-right: 1px solid var(--c-surface-gray);
+  text-align: left;
+  vertical-align: top;
+}
+th:last-child, td:last-child { border-right: none; }
+tr:last-child td { border-bottom: none; }
+th { background: var(--theme-soft); font-weight: 700; color: var(--c-text-main); white-space: nowrap; }
+.table-compact th { white-space: normal; line-height: 1.35; padding: 9px 9px; font-size: 12px; }
+.table-compact td { padding: 9px 9px; font-size: 12.5px; }
+.table-compact td code { white-space: nowrap; }
+tr:nth-child(even) td { background: var(--c-surface-gray-light); }
 td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
-tbody tr:hover { background: #f8fafc; }
+
 code {
-  background: var(--code-bg); padding: 1px 5px; border-radius: 4px;
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 0.86em;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  background: var(--theme-soft);
+  border: 1px solid var(--theme-border);
+  color: var(--c-text-main);
+  padding: 2px 8px;
+  border-radius: 10px;
+  font-size: 12.5px;
+  letter-spacing: normal;
 }
-.badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 0.74rem; font-weight: 600; }
-.badge-high { background: #fee2e2; color: #991b1b; }
-.badge-std { background: #dbeafe; color: #1e40af; }
-.badge-light { background: #dcfce7; color: #166534; }
-.badge-mcp { background: #ede9fe; color: #5b21b6; }
-.badge-skill { background: #fef3c7; color: #92400e; }
-.badge-builtin { background: #f1f5f9; color: #334155; }
-.text-bad { color: var(--bad); font-weight: 600; }
-.text-warn { color: var(--warn); font-weight: 600; }
-.muted { color: var(--muted); font-size: 0.82rem; }
-.empty-note { color: var(--muted); font-style: italic; margin: 8px 0; }
-.advice-meta { font-size: 0.84rem; color: var(--muted); margin-bottom: 12px; padding-bottom: 10px; border-bottom: 1px solid var(--border); }
-.md-body h1 { font-size: 1.35rem; margin: 16px 0 10px; border-bottom: 1px solid var(--border); padding-bottom: 6px; }
-.md-body h2 { font-size: 1.12rem; margin: 18px 0 8px; border-left: none; padding-left: 0; color: #1e3a8a; }
-.md-body h3 { font-size: 1.0rem; margin: 14px 0 6px; }
-.md-body p { margin: 8px 0; }
-.md-body ul, .md-body ol { margin: 8px 0; padding-left: 22px; }
-.md-body li { margin: 4px 0; }
+a { color: var(--c-dial-primary); font-weight: 700; }
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: var(--radius-pill);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: normal;
+}
+.badge-high    { background: var(--c-surface-pink); color: #e67272; border: 1px solid #f6bebe; }
+.badge-std     { background: var(--c-primary-c); color: var(--c-dial-primary); border: 1px solid var(--c-primary-a); }
+.badge-light   { background: #f3fcf6; color: #5cb57a; border: 1px solid #bfeccf; }
+.badge-mcp     { background: #faf5fc; color: #b07cc4; border: 1px solid #e6cef0; }
+.badge-skill   { background: #fefcf2; color: var(--c-text-main); border: 1px solid #f5e29e; }
+.badge-builtin { background: var(--c-surface-gray-light); color: var(--c-text-main); border: 1px solid var(--c-surface-gray); }
+.text-bad { color: #e67272; font-weight: 700; }
+.text-warn { color: var(--c-pagetheme-sub); font-weight: 700; }
+.muted { color: var(--c-text-main); font-size: 12px; letter-spacing: normal; }
+.empty-note { color: var(--c-text-main); font-style: italic; margin: 8px 0; }
+
+/* Advice Markdown Body (DESIGN.md Soft Pink Theme) */
+.advice-card { padding: 4px 2px; }
+.advice-meta {
+  font-size: 12px;
+  color: var(--c-text-main);
+  letter-spacing: normal;
+  margin-bottom: 16px;
+  padding: 12px 16px;
+  background: var(--c-surface-pink);
+  border: 1px solid var(--c-surface-pink-border);
+  border-left: 6px solid var(--cat-pink);
+  border-radius: var(--radius-card);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.md-body h1 {
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: 0.08em;
+  color: var(--c-text-main);
+  margin: 18px 0 12px;
+  padding-bottom: 8px;
+  border-bottom: 2px solid var(--c-surface-pink-border);
+}
+.md-body h2 {
+  font-size: 17.55px;
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: 0.107em;
+  color: var(--c-text-main);
+  margin: 22px 0 10px;
+  padding-left: 12px;
+  border-left: 4px solid var(--cat-pink);
+}
+.md-body h3 {
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: 0.08em;
+  color: var(--c-pagetheme-sub);
+  margin: 16px 0 8px;
+  border-left: none;
+  padding-left: 0;
+}
+.md-body p { margin: 8px 0 14px; }
+.md-body ul, .md-body ol { margin: 8px 0 14px 24px; }
+.md-body li { margin: 6px 0; }
 .md-body li.md-task-item { list-style: none; margin-left: -18px; }
 .md-body .md-check { display: inline-block; margin-right: 4px; font-size: 1.05em; }
-.md-body .md-check-on { color: var(--good); }
-.md-body .md-check-off { color: var(--muted); }
+.md-body .md-check-on { color: #5cb57a; }
+.md-body .md-check-off { color: var(--c-pagetheme-sub); }
 .md-body blockquote {
-  margin: 10px 0; padding: 8px 14px; border-left: 3px solid #94a3b8;
-  background: #f8fafc; color: #334155; border-radius: 0 6px 6px 0;
+  margin: 12px 0 16px;
+  padding: 12px 18px;
+  border: 1px solid var(--c-surface-pink-border);
+  border-left: 6px solid var(--cat-pink);
+  background: var(--c-surface-pink);
+  color: var(--c-text-main);
+  border-radius: var(--radius-card);
+  font-size: 14px;
 }
+.md-body blockquote p { margin: 0; }
 .md-body pre.md-code {
-  background: #0f172a; color: #e2e8f0; padding: 12px 14px; border-radius: 8px;
-  overflow-x: auto; font-size: 0.83rem; line-height: 1.45;
+  background: var(--c-surface-gray-light);
+  color: var(--c-text-main);
+  border: 1px solid var(--c-surface-pink-border);
+  padding: 16px 20px;
+  border-radius: var(--radius-card);
+  overflow-x: auto;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 13px;
+  line-height: 1.6;
+  letter-spacing: normal;
+  margin: 12px 0 18px;
+  box-shadow: var(--shadow-1);
 }
-.md-body pre.md-code code { background: transparent; padding: 0; color: inherit; }
-.md-body .diff-add { display: inline-block; min-width: 100%; background: rgba(16, 185, 129, 0.22); color: #a7f3d0; }
-.md-body .diff-del { display: inline-block; min-width: 100%; background: rgba(239, 68, 68, 0.22); color: #fecaca; }
-.md-table-wrap { overflow-x: auto; margin: 10px 0; }
-.report-footer { text-align: center; color: var(--muted); font-size: 0.8rem; margin-top: 32px; padding-top: 16px; border-top: 1px solid var(--border); }
+.md-body pre.md-code code { background: transparent; border: none; padding: 0; color: inherit; }
+.md-body .diff-add { display: inline-block; min-width: 100%; background: #f3fcf6; border-left: 3px solid var(--cat-green); padding: 1px 6px; font-weight: 700; color: var(--c-text-main); }
+.md-body .diff-del { display: inline-block; min-width: 100%; background: var(--c-surface-pink); border-left: 3px solid var(--cat-coral); padding: 1px 6px; color: var(--c-text-main); }
+.md-table-wrap { overflow-x: auto; margin: 12px 0 18px; border: 1px solid var(--c-surface-gray); border-radius: var(--radius-card); box-shadow: var(--shadow-1); }
+
+/* Full-width Pastel Footer */
+.report-footer {
+  width: 100%;
+  background: var(--c-primary-c);
+  border-top: 2px solid var(--c-primary-a);
+  padding: 24px;
+}
+.footer-inner {
+  max-width: 1200px;
+  margin: 0 auto;
+  font-size: 12px;
+  line-height: 1.5;
+  letter-spacing: normal;
+  color: var(--c-text-main);
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+@media (max-width: 767px) {
+  .hero-inner { padding: 20px; }
+  .hero h1 { font-size: 20px; }
+  .sec-head h2 { font-size: 20.5px; }
+  body { font-size: 14px; }
+  .header-meta { text-align: left; }
+  .pill-row { justify-content: flex-start; }
+  .chart-grid-2 { grid-template-columns: 1fr; }
+}
 @media print {
-  body { background: #fff; }
-  .container { max-width: 100%; padding: 0; }
-  .card, .kpi-card { break-inside: avoid; box-shadow: none; }
+  body { background: #ffffff; }
+  .hero { background: var(--c-bg); border-bottom: 2px solid var(--c-primary-a); padding: 12px 0; }
+  .container { max-width: 100%; padding: 0; margin: 16px auto; }
+  section.card, .sub-card, .kpi-card { break-inside: avoid; box-shadow: none; }
 }
   </style>
 </head>
 <body>
-  <div class="container">
-    <header class="report-header">
+  <header class="hero">
+    <div class="hero-inner">
       <div class="header-top">
-        <div>
+        <div class="header-main">
+          <span class="role-badge">PHASE 4 &#8212; OFFLINE TEAM REPORT</span>
           <h1>GitHub Copilot 利用分析レポート</h1>
           <p class="subtitle">集計期間 (UTC): <strong>2026-12-01T00:00:00.000Z</strong> 〜 <strong>2026-12-04T00:00:00.000Z</strong></p>
         </div>
         <div class="header-meta">
-          <div>生成日時 (UTC): 2026-12-03T23:02:17.938Z</div>
-          <div class="pill-row">
-            <span class="pill pill-info">集計対象: chat スパンのみ（二重計上除外）</span>
-            <span class="pill pill-safe">プライバシー保護: 会話本文・ツール引数・個人識別子なし</span>
-          </div>
+          <div class="meta-date">生成日時 (UTC): 2026-12-07T16:40:40.733Z</div>
         </div>
       </div>
-    </header>
-    <section class="section">
-      <h2>1. サマリー KPI</h2>
+      <div class="pill-row">
+        <span class="pill pill-cyan">集計対象: chat スパンのみ（二重計上除外）</span>
+        <span class="pill pill-green">プライバシー保護: 会話本文・ツール引数・個人識別子なし</span>
+      </div>
+    </div>
+  </header>
+  <div class="container">
+    <section class="section card" data-theme="cyan">
+      <div class="sec-head">
+        <span class="step-num">1</span>
+        <div class="sec-title-group">
+          <span class="sub-en">Summary KPI Overview</span>
+          <h2>サマリー KPI</h2>
+        </div>
+      </div>
       <div class="kpi-grid">
         <div class="kpi-card">
           <div class="kpi-label">総 LLM 呼び出し (chat)</div>
@@ -189,22 +515,28 @@ code {
         </div>
       </div>
     </section>
-    <section class="section">
-      <h2>2. 日別／モデル別トークン消費推移・モデル構成比</h2>
+    <section class="section card" data-theme="purple">
+      <div class="sec-head">
+        <span class="step-num">2</span>
+        <div class="sec-title-group">
+          <span class="sub-en">Token Trends &amp; Model Share</span>
+          <h2>日別／モデル別トークン消費推移・モデル構成比</h2>
+        </div>
+      </div>
       <div class="chart-grid-2">
-        <div class="card">
+        <div class="sub-card">
           <h3>日別トークン消費推移（モデル別積み上げ）＆ 加重キャッシュ率</h3>
           <div class="chart-box"><canvas id="dailyTrendChart"></canvas></div>
         </div>
-        <div class="card">
+        <div class="sub-card">
           <h3>モデル別 入力トークン構成比</h3>
           <div class="chart-box"><canvas id="modelShareChart"></canvas></div>
         </div>
       </div>
-      <div class="card mt-16">
+      <div class="sub-card mt-16">
         <h3>モデル別利用詳細</h3>
-        <div class="table-wrap"><table>
-          <thead><tr><th>モデル</th><th>区分</th><th class="num">呼出回数</th><th class="num">セッション</th><th class="num">入力トークン</th><th class="num">出力トークン</th><th class="num">キャッシュ読込</th><th class="num">加重キャッシュ率</th><th class="num">平均応答(ms)</th><th class="num">P95応答(ms)</th></tr></thead>
+        <div class="table-wrap table-compact"><table>
+          <thead><tr><th>モデル</th><th>区分</th><th class="num">呼出<br>回数</th><th class="num">セッ<br>ション</th><th class="num">入力<br>トークン</th><th class="num">出力<br>トークン</th><th class="num">キャッシュ<br>読込</th><th class="num">加重<br>キャッシュ率</th><th class="num">平均<br>(ms)</th><th class="num">P95<br>(ms)</th></tr></thead>
           <tbody>
             <tr><td><code>claude-sonnet-4</code></td><td><span class="badge badge-std">standard</span></td><td class="num">16</td><td class="num">4</td><td class="num">335,500</td><td class="num">9,170</td><td class="num">146,188</td><td class="num"><strong>43.57%</strong></td><td class="num">2,631.2</td><td class="num">4,900</td></tr>
             <tr><td><code>gpt-4.1</code></td><td><span class="badge badge-std">standard</span></td><td class="num">4</td><td class="num">2</td><td class="num">42,500</td><td class="num">2,150</td><td class="num">36,000</td><td class="num"><strong>84.71%</strong></td><td class="num">1,700.0</td><td class="num">1,800</td></tr>
@@ -214,17 +546,23 @@ code {
           </tbody></table></div>
       </div>
     </section>
-    <section class="section">
-      <h2>3. 加重キャッシュヒット率のモデル別比較</h2>
+    <section class="section card" data-theme="green">
+      <div class="sec-head">
+        <span class="step-num">3</span>
+        <div class="sec-title-group">
+          <span class="sub-en">Cache Efficiency &amp; Clients</span>
+          <h2>加重キャッシュヒット率のモデル別比較</h2>
+        </div>
+      </div>
       <div class="chart-grid-2">
-        <div class="card">
+        <div class="sub-card">
           <h3>モデル別 加重キャッシュヒット率（SUM(cache_read) / SUM(input) × 100）</h3>
           <div class="chart-box"><canvas id="modelCacheChart"></canvas></div>
         </div>
-        <div class="card">
+        <div class="sub-card">
           <h3>クライアント別利用状況</h3>
-          <div class="table-wrap"><table>
-            <thead><tr><th>クライアント</th><th class="num">セッション</th><th class="num">chat呼出</th><th class="num">ツール(エラー)</th><th class="num">入力トークン</th><th class="num">キャッシュ率</th></tr></thead>
+          <div class="table-wrap table-compact"><table>
+            <thead><tr><th>クライアント</th><th class="num">セッション</th><th class="num">chat<br>呼出</th><th class="num">ツール<br>(エラー)</th><th class="num">入力<br>トークン</th><th class="num">キャッシュ<br>率</th></tr></thead>
             <tbody>
               <tr><td><code>vscode-chat</code></td><td class="num">8</td><td class="num">22</td><td class="num">10 (5)</td><td class="num">378,000</td><td class="num"><strong>47.22%</strong></td></tr>
               <tr><td><code>copilot-cli</code></td><td class="num">2</td><td class="num">3</td><td class="num">1 (0)</td><td class="num">25,700</td><td class="num"><strong>82.49%</strong></td></tr>
@@ -232,34 +570,40 @@ code {
         </div>
       </div>
     </section>
-    <section class="section">
-      <h2>4. Skill / MCP・ツール別の利用回数・エラー率ランキング</h2>
+    <section class="section card" data-theme="yellow">
+      <div class="sec-head">
+        <span class="step-num">4</span>
+        <div class="sec-title-group">
+          <span class="sub-en">Tools, Skills &amp; MCP Ranking</span>
+          <h2>Skill / MCP・ツール別の利用回数・エラー率ランキング</h2>
+        </div>
+      </div>
       <div class="cat-grid">
-        <div class="card cat-card">
+        <div class="sub-card cat-card">
           <div class="cat-title"><span class="badge badge-mcp">MCP</span><span class="muted">0 種類</span></div>
           <div class="cat-val">0 <span class="unit">回</span></div>
           <div class="cat-sub">エラー: 0 件（エラー率 0.00%）</div>
         </div>
-        <div class="card cat-card">
+        <div class="sub-card cat-card">
           <div class="cat-title"><span class="badge badge-skill">Skill</span><span class="muted">0 種類</span></div>
           <div class="cat-val">0 <span class="unit">回</span></div>
           <div class="cat-sub">エラー: 0 件（エラー率 0.00%）</div>
         </div>
-        <div class="card cat-card">
+        <div class="sub-card cat-card">
           <div class="cat-title"><span class="badge badge-builtin">Built-in</span><span class="muted">2 種類</span></div>
           <div class="cat-val">11 <span class="unit">回</span></div>
           <div class="cat-sub">エラー: 5 件（エラー率 45.45%）</div>
         </div>
       </div>
       <div class="chart-grid-2 mt-16">
-        <div class="card">
+        <div class="sub-card">
           <h3>上位ツールの利用回数とエラー件数</h3>
           <div class="chart-box chart-box-tall"><canvas id="toolUsageChart"></canvas></div>
         </div>
-        <div class="card">
+        <div class="sub-card">
           <h3>ランキング詳細（上位 25 件）</h3>
-          <div class="table-wrap"><table>
-            <thead><tr><th>ツール / Skill / MCP</th><th>区分</th><th class="num">利用回数</th><th class="num">エラー</th><th class="num">エラー率</th><th class="num">平均(ms)</th></tr></thead>
+          <div class="table-wrap table-compact"><table>
+            <thead><tr><th>ツール / Skill / MCP</th><th>区分</th><th class="num">利用<br>回数</th><th class="num">エラー</th><th class="num">エラー率</th><th class="num">平均<br>(ms)</th></tr></thead>
             <tbody>
               <tr><td><code>run_in_terminal</code></td><td><span class="badge badge-builtin">Built-in</span></td><td class="num">9</td><td class="num text-bad">3</td><td class="num text-bad">33.33%</td><td class="num">3,278</td></tr>
               <tr><td><code>apply_patch</code></td><td><span class="badge badge-builtin">Built-in</span></td><td class="num">2</td><td class="num text-bad">2</td><td class="num text-bad">100.00%</td><td class="num">405</td></tr>
@@ -267,44 +611,56 @@ code {
         </div>
       </div>
     </section>
-    <section class="section">
-      <h2>5. 非効率セッション 4 パターンの発生件数・比率（集計のみ）</h2>
-      <p class="privacy-callout">チーム共有時の心理的安全性と機密保護のため、個別セッション ID・会話本文・ツール入出力は一切掲載していません（パターン別発生件数と全体比率のみを集計）。</p>
+    <section class="section card" data-theme="coral">
+      <div class="sec-head">
+        <span class="step-num">5</span>
+        <div class="sec-title-group">
+          <span class="sub-en">Anomaly Pattern Breakdown</span>
+          <h2>非効率セッション 4 パターンの発生件数・比率（集計のみ）</h2>
+        </div>
+      </div>
+      <div class="privacy-callout">チーム共有時の心理的安全性と機密保護のため、個別セッション ID・会話本文・ツール入出力は一切掲載していません（パターン別発生件数と全体比率のみを集計）。</div>
       <div class="pattern-grid">
-        <div class="card pattern-card">
+        <div class="sub-card pattern-card">
           <div class="pattern-id">R1_HIGH_TURN_COUNT</div>
           <div class="pattern-name">迷走・手戻りセッション</div>
           <div class="pattern-count">1 <span class="unit">セッション</span></div>
           <div class="pattern-ratio">全 10 セッション中 <strong>10.0%</strong></div>
         </div>
-        <div class="card pattern-card">
+        <div class="sub-card pattern-card">
           <div class="pattern-id">R2_TOOL_FAILURE_CHAIN</div>
           <div class="pattern-name">ツール失敗連鎖</div>
           <div class="pattern-count">2 <span class="unit">セッション</span></div>
           <div class="pattern-ratio">全 10 セッション中 <strong>20.0%</strong></div>
         </div>
-        <div class="card pattern-card">
+        <div class="sub-card pattern-card">
           <div class="pattern-id">R3_CONTEXT_BLOAT_OR_LOW_CACHE</div>
           <div class="pattern-name">コンテキスト肥大・キャッシュ効率低下</div>
           <div class="pattern-count">1 <span class="unit">セッション</span></div>
           <div class="pattern-ratio">全 10 セッション中 <strong>10.0%</strong></div>
         </div>
-        <div class="card pattern-card">
+        <div class="sub-card pattern-card">
           <div class="pattern-id">R4_OVERPROVISIONED_MODEL</div>
           <div class="pattern-name">モデル過剰選択</div>
           <div class="pattern-count">1 <span class="unit">セッション</span></div>
           <div class="pattern-ratio">全 10 セッション中 <strong>10.0%</strong></div>
         </div>
       </div>
-      <div class="card mt-16">
+      <div class="sub-card mt-16">
         <h3>非効率パターン別 発生比率 (%)</h3>
         <div class="chart-box chart-box-short"><canvas id="anomalyPatternChart"></canvas></div>
       </div>
     </section>
-    <section class="section">
-      <h2>6. AI 改善提案</h2>
-      <div class="card advice-card">
-        <div class="advice-meta">参照ソース: <code>advice.example.md</code></div>
+    <section class="section card" data-theme="pink">
+      <div class="sec-head">
+        <span class="step-num">6</span>
+        <div class="sec-title-group">
+          <span class="sub-en">AI Improvement Advice</span>
+          <h2>AI 改善提案</h2>
+        </div>
+      </div>
+      <div class="advice-card">
+        <div class="advice-meta"><span class="pill pill-pink">参照ソース</span> <code>advice.example.md</code></div>
         <div class="md-body">
 <h1>GitHub Copilot AI 改善提案レポート</h1>
 <blockquote>
@@ -432,10 +788,13 @@ description: C# のサービス追加・リファクタ時に DI 登録漏れ・
         </div>
       </div>
     </section>
-    <footer class="report-footer">
-      <div>Copilot Telemetry Advisor — 完全オフライン単一 HTML レポート（外部通信なし / Chart.js MIT 同梱）</div>
-    </footer>
   </div>
+  <footer class="report-footer">
+    <div class="footer-inner">
+      <span>Copilot Telemetry Advisor &#8212; 完全オフライン単一 HTML レポート</span>
+      <span>外部通信なし / Chart.js (MIT) 同梱 / チャット本文・個人識別子なし</span>
+    </div>
+  </footer>
   <script>
 /*!
  * Chart.js v4.6.2
@@ -456,7 +815,9 @@ description: C# のサービス追加・リファクタ時に DI 登録漏れ・
   const REPORT_DATA = {"daily":[{"dateUtc":"2026-12-01","chatTurns":16,"inputTokens":326200,"outputTokens":8360,"cacheReadInputTokens":137488,"weightedCacheHitRatePct":42.15,"modelInputTokens":{"claude-sonnet-4":306500,"gpt-4.1":19700}},{"dateUtc":"2026-12-02","chatTurns":9,"inputTokens":77500,"outputTokens":4270,"cacheReadInputTokens":62200,"weightedCacheHitRatePct":80.26,"modelInputTokens":{"claude-sonnet-4":29000,"claude-opus-4":4200,"gpt-4.1-mini":17000,"o3-mini":4500,"gpt-4.1":22800}}],"models":[{"model":"claude-sonnet-4","tier":"standard","chatTurns":16,"sessionCount":4,"inputTokens":335500,"outputTokens":9170,"cacheReadInputTokens":146188,"weightedCacheHitRatePct":43.57,"avgLatencyMs":2631.2,"p95LatencyMs":4900},{"model":"gpt-4.1","tier":"standard","chatTurns":4,"sessionCount":2,"inputTokens":42500,"outputTokens":2150,"cacheReadInputTokens":36000,"weightedCacheHitRatePct":84.71,"avgLatencyMs":1700,"p95LatencyMs":1800},{"model":"gpt-4.1-mini","tier":"light","chatTurns":3,"sessionCount":2,"inputTokens":17000,"outputTokens":860,"cacheReadInputTokens":13900,"weightedCacheHitRatePct":81.76,"avgLatencyMs":1733.3,"p95LatencyMs":1800},{"model":"o3-mini","tier":"light","chatTurns":1,"sessionCount":1,"inputTokens":4500,"outputTokens":310,"cacheReadInputTokens":3600,"weightedCacheHitRatePct":80,"avgLatencyMs":1800,"p95LatencyMs":1800},{"model":"claude-opus-4","tier":"high","chatTurns":1,"sessionCount":1,"inputTokens":4200,"outputTokens":140,"cacheReadInputTokens":0,"weightedCacheHitRatePct":0,"avgLatencyMs":2900,"p95LatencyMs":2900}],"tools":[{"toolName":"run_in_terminal","category":"Built-in","totalCalls":9,"errorCount":3,"errorRatePct":33.33,"avgDurationMs":3277.8},{"toolName":"apply_patch","category":"Built-in","totalCalls":2,"errorCount":2,"errorRatePct":100,"avgDurationMs":405}],"anomalyPatterns":[{"ruleId":"R1_HIGH_TURN_COUNT","category":"\u8FF7\u8D70\u30FB\u624B\u623B\u308A\u30BB\u30C3\u30B7\u30E7\u30F3","sessionCount":1,"sessionRatioPct":10},{"ruleId":"R2_TOOL_FAILURE_CHAIN","category":"\u30C4\u30FC\u30EB\u5931\u6557\u9023\u9396","sessionCount":2,"sessionRatioPct":20},{"ruleId":"R3_CONTEXT_BLOAT_OR_LOW_CACHE","category":"\u30B3\u30F3\u30C6\u30AD\u30B9\u30C8\u80A5\u5927\u30FB\u30AD\u30E3\u30C3\u30B7\u30E5\u52B9\u7387\u4F4E\u4E0B","sessionCount":1,"sessionRatioPct":10},{"ruleId":"R4_OVERPROVISIONED_MODEL","category":"\u30E2\u30C7\u30EB\u904E\u5270\u9078\u629E","sessionCount":1,"sessionRatioPct":10}]};
 (function () {
   if (typeof Chart === "undefined") return;
-  const PALETTE = ["#2563eb", "#0891b2", "#7c3aed", "#d97706", "#059669", "#dc2626", "#4f46e5", "#0d9488", "#ea580c", "#64748b"];
+  Chart.defaults.color = "#777777";
+  Chart.defaults.font.family = '"Noto Sans JP", sans-serif';
+  const PALETTE = ["#8bd0dd", "#e383a8", "#cda1dc", "#f2d36b", "#91dea9", "#f08080", "#71c6d6", "#ec7996", "#b5e5ef", "#b07cc4"];
   const d = REPORT_DATA;
 
   function fmtNum(n) {
@@ -503,7 +864,7 @@ description: C# のサービス追加・リファクタ時に DI 登録漏れ・
         type: "bar",
         label: "その他モデル",
         data: otherData,
-        backgroundColor: "#94a3b8",
+        backgroundColor: "#dddddd",
         stack: "tokens",
         maxBarThickness: 56,
         yAxisID: "y"
@@ -514,8 +875,8 @@ description: C# のサービス追加・リファクタ時に DI 登録漏れ・
       type: "line",
       label: "加重キャッシュヒット率 (%)",
       data: d.daily.map(day => day.weightedCacheHitRatePct),
-      borderColor: "#059669",
-      backgroundColor: "#059669",
+      borderColor: "#5cb57a",
+      backgroundColor: "#91dea9",
       borderWidth: 2.5,
       tension: 0.25,
       pointRadius: 5,
@@ -593,9 +954,9 @@ description: C# のサービス追加・リファクタ時に DI 登録漏れ・
           label: "加重キャッシュヒット率 (%)",
           data: d.models.map(m => m.weightedCacheHitRatePct),
           backgroundColor: d.models.map(m =>
-            m.weightedCacheHitRatePct >= 60 ? "#059669" :
-            m.weightedCacheHitRatePct >= 40 ? "#d97706" : "#dc2626"),
-          borderRadius: 6,
+            m.weightedCacheHitRatePct >= 60 ? "#91dea9" :
+            m.weightedCacheHitRatePct >= 40 ? "#f2d36b" : "#f08080"),
+          borderRadius: 10,
           maxBarThickness: 34
         }]
       },
@@ -638,14 +999,16 @@ description: C# のサービス追加・リファクタ時に DI 登録漏れ・
           {
             label: "成功",
             data: topTools.map(t => Math.max(0, t.totalCalls - t.errorCount)),
-            backgroundColor: "#2563eb",
+            backgroundColor: "#8bd0dd",
+            borderRadius: 8,
             stack: "calls",
             maxBarThickness: 32
           },
           {
             label: "エラー",
             data: topTools.map(t => t.errorCount),
-            backgroundColor: "#dc2626",
+            backgroundColor: "#f08080",
+            borderRadius: 8,
             stack: "calls",
             maxBarThickness: 32
           }
@@ -685,8 +1048,8 @@ description: C# のサービス追加・リファクタ時に DI 登録漏れ・
         datasets: [{
           label: "発生比率 (%)",
           data: d.anomalyPatterns.map(p => p.sessionRatioPct),
-          backgroundColor: ["#f59e0b", "#ef4444", "#8b5cf6", "#ec4899"],
-          borderRadius: 6
+          backgroundColor: ["#8bd0dd", "#f08080", "#cda1dc", "#e383a8"],
+          borderRadius: 10
         }]
       },
       options: {

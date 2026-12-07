@@ -20,10 +20,10 @@ GitHub Copilot（VS Code Chat / Copilot CLI）の OpenTelemetry（OTel）テレ�
 
 ## セキュリティ・集計上の厳守事項
 
-- **外部非公開**: OTel Collector の受信口は `127.0.0.1:4318`、ローカル Web UI（`serve`）は既定で `127.0.0.1:5000` のみにバインド。
+- **外部非公開・Direct TLS 保護**: OTel Collector の受信口は既定で `127.0.0.1:4318`（ローカル限定）、ローカル Web UI（`serve`）は既定で `127.0.0.1:5000` のみにバインド。社内集約サーバ運用時は Direct TLS オーバーレイ（[otel-collector/config.tls.yaml](otel-collector/config.tls.yaml) ＋ [scripts/setup-server-tls.bat](scripts/setup-server-tls.bat)）により、リバースプロキシ・OpenSSL なしで TLS 1.2+ 暗号化通信・Windows ファイアウォール送信元サブネット制限・秘密鍵 NTFS ACL 制限を一括構成します。
 - **事前マスキング＋多層防御（Defense-in-Depth）**: JSONL 出力前に OTel Collector の `transform` プロセッサで `ghp_*` / `github_pat_*` / `sk-*` / `Bearer *` / `Basic *` / AWS・Google・Slack キー / Azure SAS `sig=` / 秘密鍵 / URL 認証情報 / 接続文字列パスワード（クォート付き含む）等を `[REDACTED]` に置換（Span Attributes / Span Events / Status Message のすべてを対象）。さらに C# 側の `SecretRedactor` により、SQLite 取り込み時および LLM 送信直前（リポジトリ指示書・Skill 含む）にも二重にマスキングを実施します。
 - **肥大化防止**: `gen_ai.tool.definitions` 属性を削除した上で、サイズ・世代・日数ローテーション付き JSONL へ保存。
-- **機密・収集データの非追跡**: `.env`、`data/`、`tools/`、`output/` は `.gitignore` で除外。
+- **機密・収集データの非追跡**: `.env`、`data/`、`tools/`、`output/`、`dist/`、`certs/`、`*.pfx`、`*.key` は `.gitignore` で除外。
 - **メトリクス二重計上防止（Phase 2）**: トークン集計は `gen_ai.operation.name == "chat"` のスパンのみを対象とし、親スパン `invoke_agent` との二重計上を防止。
 - **トークン加重キャッシュヒット率（Phase 2）**: `SUM(cache_read_input_tokens) / SUM(input_tokens) * 100` で算出。
 - **可視化層の安全性（Phase 4）**: チーム共有用単一 HTML レポートにはチャット本文・ツール入出力・セッション ID 等の個人識別子を一切出力せず、ローカル Web UI は `Mode=ReadOnly`（WAL 併用・書き込み非競合）＋ 厳格な CSP / XSS 無害化（`textContent` ベース DOM 構築＆ホワイトリスト Markdown レンダリング）を徹底。
@@ -35,7 +35,8 @@ GitHub Copilot（VS Code Chat / Copilot CLI）の OpenTelemetry（OTel）テレ�
 ```text
 copilot-telemetry-advisor/
 ├── otel-collector/
-│   └── config.yaml                     # OTLP HTTP 受信・マスキング・属性削除・JSONL ローテーション設定
+│   ├── config.yaml                     # OTLP HTTP 受信・マスキング・属性削除・JSONL ローテーション設定
+│   └── config.tls.yaml                 # Direct TLS オーバーレイ設定（TLS 1.2+ / config.yaml と併用）
 ├── docs/
 │   ├── guides/                         # HTML 導入・運用手順書（図解＆実キャプチャ付き）
 │   │   ├── admin-server-guide.html     # 管理者（サーバ）導入・運用手順書
@@ -46,11 +47,16 @@ copilot-telemetry-advisor/
 │   └── examples/                       # HTML サンプル出力集 (index.html) ・HTML レポート実例・生サンプル一式
 ├── scripts/
 │   ├── setup-otelcol.ps1               # otelcol-contrib.exe 取得・SHA256 検証・config validate・Windows サービス登録
-│   └── test-otlp.ps1                   # 擬似 OTLP トレース送信＆マスキング・属性除去の自動検証
+│   ├── setup-server-tls.bat / .ps1     # 社内集約サーバ向け Direct TLS 1クリック構築（CA/SAN証明書・FW・配布キット生成）
+│   ├── run-phase2.bat / .ps1           # Phase 2 一括バッチ（build -> ingest -> 自動パージ -> analyze -> stats）
+│   ├── test-otlp.ps1                   # 擬似 OTLP トレース送信＆マスキング・属性除去の自動検証
+│   └── client/
+│       └── install-client.bat / .ps1   # 利用者 PC 向け 1 クリック設定（CA 登録・NODE_EXTRA_CA_CERTS・VS Code・CLI）
 ├── tools/                              # (.gitignore) 取得した otelcol-contrib.exe の配置先
 ├── data/                               # (.gitignore) raw JSONL および SQLite DB の保存先
 ├── output/                             # (.gitignore) 分析 JSON・改善レポート出力先
-└── src/                                # Phase 2〜3 で追加する .NET 10 CLI ソリューション
+├── dist/                               # (.gitignore) 生成された client-setup 配布パッケージ
+└── src/                                # .NET 10 CLI ソリューション（Phase 2〜4）
 ```
 
 ---
@@ -94,9 +100,14 @@ Collector（Windows サービスまたはフォアグラウンド）が起動し
 
 ```powershell
 .\scripts\test-otlp.ps1
+
+# Direct TLS (HTTPS) の接続先と公開 CA 証明書を明示指定して検証する場合
+.\scripts\test-otlp.ps1 `
+  -Endpoint "https://copilot-otel.corp.local:4318/v1/traces" `
+  -CaCertPath "C:\ProgramData\copilot-telemetry-advisor\certs\ca.crt"
 ```
 
-ダミーの `ghp_` / `github_pat_` / `sk-proj-` / `Bearer` / AWS キー / パスワードおよび `gen_ai.tool.definitions` を含む擬似トレース（`invoke_agent` → `chat` / `execute_tool` 構成）を `http://127.0.0.1:4318/v1/traces` へ送信し、出力 JSONL 内で以下がすべて成立することを自動検証します：
+ダミーの `ghp_` / `github_pat_` / `sk-proj-` / `Bearer` / AWS キー / パスワードおよび `gen_ai.tool.definitions` を含む擬似トレース（`invoke_agent` → `chat` / `execute_tool` 構成）を `http://127.0.0.1:4318/v1/traces`（Direct TLS サービス構成時は `https://` ＋ `ca.crt` を自動検出）へ送信し、出力 JSONL 内で以下がすべて成立することを自動検証します：
 - 送信トレースが JSONL へ書き出されること
 - 生のダミー機密文字列が一切残存しないこと
 - Span Attributes / Span Events / Status Message の機密値が `[REDACTED]` へ置換されていること
@@ -109,6 +120,26 @@ Collector（Windows サービスまたはフォアグラウンド）が起動し
 1. VS Code でユーザー設定（`settings.json`）を開き、`docs/vscode-settings.example.json` の内容を追加します。
 2. VS Code をリロード（または再起動）し、Copilot Chat でテスト会話を行うと `traces.jsonl` にトレースが蓄積されます。
 3. Copilot CLI を併用する場合は `docs/copilot-cli-otel.md` を参照してください。
+
+### 4. チーム集約サーバ（Direct TLS / HTTPS）構成で導入する場合
+
+複数名の開発者 PC から 1 台の収集サーバへ暗号化（HTTPS / TLS 1.2 以上）で集約する場合は、**OpenSSL・リバースプロキシ不要の 1 クリック構築スクリプト**を利用します：
+
+```powershell
+# 管理者 PowerShell またはエクスプローラでダブルクリック（UAC 自動昇格あり）
+.\scripts\setup-server-tls.bat
+
+# 社内 FQDN と許可サブネットを明示指定する場合
+.\scripts\setup-server-tls.ps1 `
+  -ServerHost "copilot-otel.corp.local" `
+  -AllowedSubnets "192.168.10.0/24,10.20.0.0/16"
+```
+
+1. プライベートルート CA（`ca.pfx` / `ca.crt`）およびホスト名・FQDN・LAN IPv4 を含む SAN サーバ証明書（`server.crt` / `server.key`）を `C:\ProgramData\copilot-telemetry-advisor\certs\` に自動生成し、秘密鍵の NTFS アクセス権を `SYSTEM` / `Administrators` に限定します（既存 PEM 証明書を使う場合は `-ExistingCertPath` / `-ExistingKeyPath` / `-ExistingCaCertPath` を指定可能）。
+2. `otel-collector/config.yaml` ＋ `otel-collector/config.tls.yaml` を重ねて検証・Windows サービス登録し、`0.0.0.0:4318`（TLS 1.2+）で待ち受けます。
+3. Windows ファイアウォール受信ルールを作成し、TCP 4318 を社内プライベートサブネット（既定 RFC1918）からのみ許可します。
+4. 配布用フォルダ `dist\client-setup\`（`install-client.bat` / `install-client.ps1` / `copilot-otel-ca.crt` / `client-config.json`）を生成します。各開発者は共有された `install-client.bat` をダブルクリック（管理者権限不要）し、VS Code を完全再起動するだけで導入が完了します。
+5. 末尾で `scripts/test-otlp.ps1` を HTTPS（`-CaCertPath` 付き）で自動実行し、TLS ハンドシェイク・機密マスキング・JSONL 保存まで一括検証します。
 
 ### サービス管理コマンド（管理者 PowerShell）
 
@@ -130,6 +161,33 @@ Restart-Service -Name CopilotOtelCollector
 
 ### 前提条件
 - `.NET 10 LTS SDK`（`dotnet --list-sdks` で `10.0.x` が表示されること）
+
+### 一括バッチ実行（`scripts/run-phase2.bat` / `scripts/run-phase2.ps1`）
+
+Phase 3 の LLM API を呼び出さずに、**1 回のビルド → `ingest` → 自動パージ（`--purge-expired`）→ `analyze`（`analysis-*.json` / `summary-*.md` 生成）→ `stats`** をまとめて実行するバッチスクリプトを用意しています。
+
+```powershell
+# 基本実行（CopilotOtelCollector サービス設定の RawDir を自動検出し、直近 7 日間を集計）
+.\scripts\run-phase2.bat
+
+# 出力先・VACUUM・Phase 4 単一 HTML レポート同時出力を指定して実行
+.\scripts\run-phase2.ps1 `
+  -DbPath "C:\ProgramData\copilot-telemetry-advisor\telemetry.db" `
+  -OutDir ".\output" `
+  -Days 7 `
+  -Vacuum `
+  -HtmlOut ".\output\team-report.html"
+
+# 事前 publish 済みバイナリで高速実行＋ログ保存（タスクスケジューラ等での定期実行向け）
+.\scripts\run-phase2.bat `
+  -ExePath "C:\ProgramData\copilot-telemetry-advisor\bin\CopilotTelemetryAdvisor.Cli.exe" `
+  -DbPath "C:\ProgramData\copilot-telemetry-advisor\telemetry.db" `
+  -OutDir "C:\ProgramData\copilot-telemetry-advisor\output" `
+  -Vacuum `
+  -LogFile "C:\ProgramData\copilot-telemetry-advisor\logs\phase2-batch.log"
+```
+
+主なオプション：`-RawDir` / `-DbPath` / `-OutDir` / `-Days` / `-From` / `-To` / `-TopPercent` / `-RetentionDays` / `-SkipPurge` / `-Vacuum` / `-SkipStats` / `-HtmlOut` / `-AdvicePath` / `-NoAdvice` / `-ExePath` / `-NoBuild` / `-Configuration` / `-ServiceName` / `-LogFile` / `-PauseOnExit`。
 
 ### サブコマンド一覧
 
@@ -331,8 +389,8 @@ Web UI には以下の 4 画面を備えています：
 
 ブラウザでそのまま開けるオフライン完結型の HTML 手順書を、管理者（サーバ側）と利用者（クライアント側）に分けて用意しています。
 
-- **管理者（サーバ側）**: [docs/guides/admin-server-guide.html](docs/guides/admin-server-guide.html) — OTel Collector 導入・Windows サービス登録・20項目マスキング検証・社内集約サーバ化・SQLite 取り込み＆分析・AI 改善提案レポート生成・週次自動化
-- **利用者（クライアント側）**: [docs/guides/client-user-guide.html](docs/guides/client-user-guide.html) — プライバシー保護の仕組み・VS Code User `settings.json` 設定・Copilot CLI 環境変数設定・疎通確認・FAQ
+- **管理者（サーバ側）**: [docs/guides/admin-server-guide.html](docs/guides/admin-server-guide.html) — OTel Collector 導入・Windows サービス登録・20項目マスキング検証・Direct TLS 社内集約サーバ構築（`setup-server-tls.bat`）・Phase 2 一括バッチ（`run-phase2.bat`）＆ SQLite 分析・AI 改善提案レポート生成・週次自動化
+- **利用者（クライアント側）**: [docs/guides/client-user-guide.html](docs/guides/client-user-guide.html) — プライバシー保護・`install-client.bat` による 1 クリック TLS CA 登録＆自動設定・VS Code User `settings.json` 設定・Copilot CLI 環境変数設定・HTTPS/HTTP 疎通確認・FAQ
 
 ---
 

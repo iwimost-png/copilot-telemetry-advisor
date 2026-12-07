@@ -30,6 +30,10 @@ param(
     [string]$InstallDir = "",
     [string]$DataDir = "",
     [string]$ConfigPath = "",
+    [string]$OverrideConfigPath = "",
+    [string]$ListenEndpoint = "",
+    [string]$TlsCertFile = "",
+    [string]$TlsKeyFile = "",
     [string]$ServiceName = "CopilotOtelCollector",
     [switch]$RegisterService,
     [switch]$NoStart,
@@ -132,6 +136,14 @@ if (-not (Test-Path -LiteralPath $ConfigPath)) {
 }
 $ResolvedConfigPath = (Resolve-Path -LiteralPath $ConfigPath).Path
 
+$ResolvedOverrideConfigPath = ""
+if (-not [string]::IsNullOrWhiteSpace($OverrideConfigPath)) {
+    if (-not (Test-Path -LiteralPath $OverrideConfigPath)) {
+        throw "Collector override config file not found: $OverrideConfigPath"
+    }
+    $ResolvedOverrideConfigPath = (Resolve-Path -LiteralPath $OverrideConfigPath).Path
+}
+
 # Create required directories
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
@@ -218,25 +230,74 @@ if ($needsDownload) {
 $verOut = & $OtelExe --version 2>&1
 Write-Host "[Version] $verOut"
 
-# Step 2: Validate collector config with COPILOT_OTEL_OUTPUT_PATH set
+# Step 2: Validate collector config with required environment variables set
 Write-Host "[Validate] Validating config: $ResolvedConfigPath"
+if (-not [string]::IsNullOrWhiteSpace($ResolvedOverrideConfigPath)) {
+    Write-Host "[Validate] Override config  : $ResolvedOverrideConfigPath"
+}
 Write-Host "[Validate] Target JSONL path: $OutputFile"
 
-$prevOutputEnv = $env:COPILOT_OTEL_OUTPUT_PATH
+$serviceEnvEntries = New-Object System.Collections.Generic.List[string]
+$serviceEnvEntries.Add("COPILOT_OTEL_OUTPUT_PATH=$OutputFile")
+
+$tempEnvMap = [ordered]@{
+    "COPILOT_OTEL_OUTPUT_PATH" = $OutputFile
+}
+if (-not [string]::IsNullOrWhiteSpace($ListenEndpoint)) {
+    $tempEnvMap["COPILOT_OTEL_LISTEN_ENDPOINT"] = $ListenEndpoint
+    $serviceEnvEntries.Add("COPILOT_OTEL_LISTEN_ENDPOINT=$ListenEndpoint")
+}
+if (-not [string]::IsNullOrWhiteSpace($TlsCertFile)) {
+    $resolvedCert = (Resolve-Path -LiteralPath $TlsCertFile).Path
+    $tempEnvMap["COPILOT_OTEL_TLS_CERT_FILE"] = $resolvedCert
+    $serviceEnvEntries.Add("COPILOT_OTEL_TLS_CERT_FILE=$resolvedCert")
+}
+if (-not [string]::IsNullOrWhiteSpace($TlsKeyFile)) {
+    $resolvedKey = (Resolve-Path -LiteralPath $TlsKeyFile).Path
+    $tempEnvMap["COPILOT_OTEL_TLS_KEY_FILE"] = $resolvedKey
+    $serviceEnvEntries.Add("COPILOT_OTEL_TLS_KEY_FILE=$resolvedKey")
+}
+
+$prevEnvSnapshot = @{}
 try {
-    $env:COPILOT_OTEL_OUTPUT_PATH = $OutputFile
-    & $OtelExe validate "--config=$ResolvedConfigPath"
+    foreach ($k in $tempEnvMap.Keys) {
+        $prevEnvSnapshot[$k] = [Environment]::GetEnvironmentVariable($k, "Process")
+        [Environment]::SetEnvironmentVariable($k, $tempEnvMap[$k], "Process")
+    }
+
+    $validateArgs = @("validate", "--config=$ResolvedConfigPath")
+    if (-not [string]::IsNullOrWhiteSpace($ResolvedOverrideConfigPath)) {
+        $validateArgs += "--config=$ResolvedOverrideConfigPath"
+    }
+
+    & $OtelExe @validateArgs
     if ($LASTEXITCODE -ne 0) {
         throw "otelcol-contrib validate failed with exit code $LASTEXITCODE"
     }
 } finally {
-    if ($null -eq $prevOutputEnv) {
-        Remove-Item Env:COPILOT_OTEL_OUTPUT_PATH -ErrorAction SilentlyContinue
-    } else {
-        $env:COPILOT_OTEL_OUTPUT_PATH = $prevOutputEnv
+    foreach ($k in $prevEnvSnapshot.Keys) {
+        [Environment]::SetEnvironmentVariable($k, $prevEnvSnapshot[$k], "Process")
     }
 }
 Write-Host "[OK] Configuration validation succeeded." -ForegroundColor Green
+
+# Resolve probe host/port for listener verification
+$probeHost = "127.0.0.1"
+$probePort = 4318
+if (-not [string]::IsNullOrWhiteSpace($ListenEndpoint)) {
+    $epTrim = $ListenEndpoint.Trim()
+    $lastColon = $epTrim.LastIndexOf(":")
+    if ($lastColon -gt 0) {
+        $rawHost = $epTrim.Substring(0, $lastColon).Trim("[", "]")
+        $rawPort = 0
+        if ([int]::TryParse($epTrim.Substring($lastColon + 1), [ref]$rawPort) -and $rawPort -gt 0) {
+            $probePort = $rawPort
+        }
+        if (-not [string]::IsNullOrWhiteSpace($rawHost) -and $rawHost -ne "0.0.0.0" -and $rawHost -ne "::" -and $rawHost -ne "*") {
+            $probeHost = $rawHost
+        }
+    }
+}
 
 # Step 3: Optionally register and start native Windows Service
 if ($RegisterService) {
@@ -252,12 +313,16 @@ if ($RegisterService) {
     [void](Remove-ExistingService -Name $ServiceName)
 
     $binPath = "`"$OtelExe`" --config=`"$ResolvedConfigPath`""
+    if (-not [string]::IsNullOrWhiteSpace($ResolvedOverrideConfigPath)) {
+        $binPath += " --config=`"$ResolvedOverrideConfigPath`""
+    }
+    $displayEndpoint = if ([string]::IsNullOrWhiteSpace($ListenEndpoint)) { "127.0.0.1:4318" } else { $ListenEndpoint }
     Write-Host "[Service] Creating native Windows Service '$ServiceName'..."
     New-Service `
         -Name $ServiceName `
         -BinaryPathName $binPath `
         -DisplayName "GitHub Copilot OTel Collector" `
-        -Description "Receives local GitHub Copilot OTLP/HTTP traces on 127.0.0.1:4318, masks secrets, strips gen_ai.tool.definitions, and writes rotating JSONL files." `
+        -Description "Receives GitHub Copilot OTLP/HTTP traces on $displayEndpoint, masks secrets, strips gen_ai.tool.definitions, and writes rotating JSONL files." `
         -StartupType Automatic | Out-Null
 
     # Configure automatic restart on failure
@@ -266,10 +331,10 @@ if ($RegisterService) {
         Write-Warning "Failed to configure service recovery actions via sc.exe failure (exit $LASTEXITCODE): $failureOut"
     }
 
-    # Inject service-scoped environment variable for absolute output path
+    # Inject service-scoped environment variables
     $regPath = "HKLM:\SYSTEM\CurrentControlSet\Services\$ServiceName"
-    Set-ItemProperty -Path $regPath -Name "Environment" -Type MultiString -Value @("COPILOT_OTEL_OUTPUT_PATH=$OutputFile")
-    Write-Host "[Service] Injected service environment: COPILOT_OTEL_OUTPUT_PATH=$OutputFile"
+    Set-ItemProperty -Path $regPath -Name "Environment" -Type MultiString -Value $serviceEnvEntries.ToArray()
+    Write-Host "[Service] Injected service environment: $($serviceEnvEntries -join '; ')"
 
     if (-not $NoStart) {
         Write-Host "[Service] Starting '$ServiceName'..."
@@ -279,12 +344,12 @@ if ($RegisterService) {
         $svc.WaitForStatus([System.ServiceProcess.ServiceControllerStatus]::Running, [TimeSpan]::FromSeconds(15))
         Write-Host "[OK] Service '$ServiceName' is Running." -ForegroundColor Green
 
-        # Verify 127.0.0.1:4318 listener
+        # Verify listener
         $listening = $false
         for ($i = 0; $i -lt 10; $i++) {
             $client = New-Object System.Net.Sockets.TcpClient
             try {
-                $iar = $client.BeginConnect("127.0.0.1", 4318, $null, $null)
+                $iar = $client.BeginConnect($probeHost, $probePort, $null, $null)
                 if ($iar.AsyncWaitHandle.WaitOne(500, $false) -and $client.Connected) {
                     $listening = $true
                     break
@@ -298,9 +363,9 @@ if ($RegisterService) {
         }
 
         if ($listening) {
-            Write-Host "[OK] OTLP/HTTP endpoint is listening on 127.0.0.1:4318." -ForegroundColor Green
+            Write-Host "[OK] OTLP endpoint is listening on ${probeHost}:${probePort} (config: $displayEndpoint)." -ForegroundColor Green
         } else {
-            Write-Warning "Service is Running, but 127.0.0.1:4318 did not answer within 5s. Check Windows Event Viewer (Application log)."
+            Write-Warning "Service is Running, but ${probeHost}:${probePort} did not answer within 5s. Check Windows Event Viewer (Application log)."
         }
     } else {
         Write-Host "[OK] Service '$ServiceName' registered (not started because -NoStart was specified)." -ForegroundColor Green
@@ -313,7 +378,14 @@ if ($RegisterService) {
     Write-Host "Setup & validation complete." -ForegroundColor Green
     Write-Host "To run in foreground:" -ForegroundColor Yellow
     Write-Host "  `$env:COPILOT_OTEL_OUTPUT_PATH = '$OutputFile'" -ForegroundColor Cyan
-    Write-Host "  & '$OtelExe' --config='$ResolvedConfigPath'" -ForegroundColor Cyan
+    if (-not [string]::IsNullOrWhiteSpace($ResolvedOverrideConfigPath)) {
+        Write-Host "  `$env:COPILOT_OTEL_LISTEN_ENDPOINT = '$ListenEndpoint'" -ForegroundColor Cyan
+        Write-Host "  `$env:COPILOT_OTEL_TLS_CERT_FILE = '$($tempEnvMap['COPILOT_OTEL_TLS_CERT_FILE'])'" -ForegroundColor Cyan
+        Write-Host "  `$env:COPILOT_OTEL_TLS_KEY_FILE = '$($tempEnvMap['COPILOT_OTEL_TLS_KEY_FILE'])'" -ForegroundColor Cyan
+        Write-Host "  & '$OtelExe' --config='$ResolvedConfigPath' --config='$ResolvedOverrideConfigPath'" -ForegroundColor Cyan
+    } else {
+        Write-Host "  & '$OtelExe' --config='$ResolvedConfigPath'" -ForegroundColor Cyan
+    }
     Write-Host "To register & start as a Windows Service (Administrator PowerShell):" -ForegroundColor Yellow
     Write-Host "  .\scripts\setup-otelcol.ps1 -RegisterService" -ForegroundColor Cyan
 }

@@ -1,0 +1,20 @@
+# Direct TLS overlay for OpenTelemetry Collector Contrib (OTLP/HTTP over HTTPS)
+#
+# Usage (merged with base config so all sanitization/redaction rules remain shared):
+#   otelcol-contrib.exe --config=otel-collector/config.yaml --config=otel-collector/config.tls.yaml
+#
+# Required environment variables (configured automatically by scripts/setup-server-tls.ps1):
+#   COPILOT_OTEL_OUTPUT_PATH     Absolute path to traces.jsonl
+#   COPILOT_OTEL_LISTEN_ENDPOINT Listen address:port (e.g., 0.0.0.0:4318)
+#   COPILOT_OTEL_TLS_CERT_FILE   Absolute path to server PEM certificate
+#   COPILOT_OTEL_TLS_KEY_FILE    Absolute path to server PEM private key (unencrypted)
+
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: "${env:COPILOT_OTEL_LISTEN_ENDPOINT}"
+        tls:
+          cert_file: "${env:COPILOT_OTEL_TLS_CERT_FILE}"
+          key_file: "${env:COPILOT_OTEL_TLS_KEY_FILE}"
+          min_version: "1.2"

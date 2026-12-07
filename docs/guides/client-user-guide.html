@@ -1025,6 +1025,11 @@
         <div class="diagram-caption">図 2: 利用者端末セットアップ 3 ステップ</div>
       </div>
 
+      <div class="callout success">
+        <strong class="title">&#9889; 管理者から <code>client-setup</code> フォルダを受け取った場合（1 クリック自動設定）</strong>
+        <p>フォルダ内の <strong><code>install-client.bat</code> をダブルクリック</strong>するだけで、社内 TLS 証明書（CA）登録・<code>NODE_EXTRA_CA_CERTS</code> 設定・VS Code <code>settings.json</code> 更新・Copilot CLI 環境変数・HTTPS 疎通確認まで一括完了します。実行後に VS Code を再起動すれば完了です（下記の手動編集は不要です）。</p>
+      </div>
+
       <h3>管理者から確認する「接続先 URL（<code>otlpEndpoint</code>）」</h3>
       <div class="table-wrap">
         <table>
@@ -1033,7 +1038,7 @@
           </thead>
           <tbody>
             <tr><td>自分の PC 上で収集サービスも動かしている場合（ローカル検証）</td><td><code>http://127.0.0.1:4318</code></td><td>テンプレートの既定値そのまま</td></tr>
-            <tr><td>社内の共通収集サーバへ送る場合（チーム運用）</td><td><code>https://copilot-otel.corp.local</code> 等</td><td>管理者から案内された社内 URL をそのまま貼り付け</td></tr>
+            <tr><td>社内の共通収集サーバへ送る場合（直接 TLS チーム運用）</td><td><code>https://copilot-otel.corp.local:4318</code> 等</td><td>配布された <code>install-client.bat</code> で自動設定（手動時は <code>NODE_EXTRA_CA_CERTS</code> 併用）</td></tr>
           </tbody>
         </table>
       </div>

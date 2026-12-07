@@ -7,6 +7,12 @@ tools/
 # Generated analysis JSON & Markdown reports
 output/
 
+# Generated TLS keys, certificates & client setup bundles (MUST NOT be committed)
+dist/
+certs/
+*.pfx
+*.key
+
 # Secrets & local-only configuration
 .env
 .env.local

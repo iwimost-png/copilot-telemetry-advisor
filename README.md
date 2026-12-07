@@ -43,7 +43,7 @@ copilot-telemetry-advisor/
 │   │   └── images/                     # 手順書用 注釈付きキャプチャ画像一式
 │   ├── vscode-settings.example.json    # VS Code ユーザー設定テンプレート
 │   ├── copilot-cli-otel.md             # Copilot CLI 環境変数ガイド
-│   └── examples/                       # 収集 JSONL・分析 JSON・サマリー MD・AI 改善提案 MD の出力例一式
+│   └── examples/                       # HTML サンプル出力集 (index.html) ・HTML レポート実例・生サンプル一式
 ├── scripts/
 │   ├── setup-otelcol.ps1               # otelcol-contrib.exe 取得・SHA256 検証・config validate・Windows サービス登録
 │   └── test-otlp.ps1                   # 擬似 OTLP トレース送信＆マスキング・属性除去の自動検証
@@ -338,13 +338,14 @@ Web UI には以下の 4 画面を備えています：
 
 ## 収集データ・出力レポートのサンプル例
 
-実際に収集される JSONL と、Phase 2〜4 で生成されるレポートの具体例は [docs/examples/README.md](docs/examples/README.md) にまとめています。
+実際に収集される JSONL と、Phase 2〜4 で生成されるレポートの具体例は HTML 版サンプル出力集 **[docs/examples/index.html](docs/examples/index.html)**（Markdown 版は [docs/examples/README.md](docs/examples/README.md)）にまとめています。
 
+- [docs/examples/index.html](docs/examples/index.html) — **HTML サンプル出力ギャラリー**（Phase 1〜4 の図解・整形テーブル・再現コマンドをブラウザで閲覧）
+- [docs/examples/team-report.example.html](docs/examples/team-report.example.html) — Phase 4 `report` のチーム共有用・完全オフライン単一 HTML レポート出力例（Chart.js 同梱・チャット本文非掲載）
 - [docs/examples/traces.example.jsonl](docs/examples/traces.example.jsonl) — マスキング済み OTLP JSONL 収集例（10 セッション・46 スパン）
 - [docs/examples/analysis.example.json](docs/examples/analysis.example.json) — Phase 2 `analyze` の構造化 JSON 出力例
 - [docs/examples/summary.example.md](docs/examples/summary.example.md) — Phase 2 `analyze` の週次サマリー Markdown 出力例
 - [docs/examples/advice.example.md](docs/examples/advice.example.md) — Phase 3 `advise` の AI 改善提案レポート出力例
-- [docs/examples/team-report.example.html](docs/examples/team-report.example.html) — Phase 4 `report` のチーム共有用・完全オフライン単一 HTML レポート出力例（Chart.js 同梱・チャット本文非掲載）
 
 ---
 

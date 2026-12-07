@@ -144,6 +144,17 @@
     border-color: var(--c-pagetheme-sub);
   }
 
+  .nav-links a.cta-coral {
+    border-radius: var(--radius-pill);
+    background: var(--cat-coral);
+    color: #ffffff;
+    border-color: var(--cat-coral);
+  }
+
+  .nav-links a.cta-coral:hover {
+    background: #e67272;
+  }
+
   .hero-en {
     font-size: 11px;
     font-weight: 700;
@@ -708,6 +719,21 @@
     transform: translateY(-1px);
   }
 
+  .cta-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 14px;
+  }
+
+  .mega-pill-pink {
+    background: var(--c-pagetheme-sub);
+  }
+
+  .mega-pill-pink:hover {
+    background: var(--c-sanrio-plus-a);
+  }
+
   /* Lightbox */
   .lightbox {
     display: none;
@@ -836,7 +862,8 @@
       <nav class="nav-links">
         <a href="admin-server-guide.html">管理者（サーバ）手順書</a>
         <a href="client-user-guide.html" class="active">利用者（クライアント）手順書</a>
-        <a href="../examples/README.md">サンプル出力集</a>
+        <a href="../examples/index.html">サンプル出力集 (HTML)</a>
+        <a href="../examples/team-report.example.html" class="cta-coral">HTML レポート実例</a>
       </nav>
     </div>
     <div class="hero-en">CLIENT SETUP GUIDE</div>
@@ -1167,12 +1194,12 @@ Invoke-RestMethod `
           <h2>チームに還元されるアウトプット例とよくある質問（FAQ）</h2>
         </div>
       </div>
-      <p>蓄積された匿名化データは週次で集計され、以下のように「モデルのキャッシュ効率・コスト傾向」と「そのまま PR に取り込める <code>copilot-instructions.md</code> / <code>SKILL.md</code> 改善差分」としてチームへ還元されます。</p>
+      <p>蓄積された匿名化データは週次で集計され、チャット本文や個人識別を含まない<strong>チーム共有用 HTML レポート</strong>（モデルのキャッシュ効率・コスト傾向と <code>copilot-instructions.md</code> / <code>SKILL.md</code> 改善提案）としてチームへ還元されます。</p>
 
       <figure class="capture">
-        <img src="images/admin-05-reports-preview.png" alt="週次サマリーとAI改善提案レポートの出力イメージ" onclick="openLightbox(this)">
+        <img src="images/admin-06-team-report-html.png" alt="チーム共有用 HTML レポートの出力イメージ" onclick="openLightbox(this)">
         <figcaption>
-          <span>参考キャプチャ: 収集データから毎週チームへ共有されるサマリー表と改善差分レポートの例</span>
+          <span>参考キャプチャ: 毎週チームへ共有される HTML レポートの例（<a href="../examples/team-report.example.html">実際のサンプル HTML を開く &#8594;</a>）</span>
           <span class="zoom-hint">&#128269; クリックで拡大</span>
         </figcaption>
       </figure>
@@ -1201,8 +1228,11 @@ Invoke-RestMethod `
     </section>
 
     <div class="cta-banner">
-      <p>実際にどのようなデータや週次レポートが生成されるか、サンプル一式も確認できます。</p>
-      <a href="../examples/README.md" class="mega-pill">サンプルデータ・レポート集を見る &#8594;</a>
+      <p>実際にどのようなデータや HTML レポートが生成されるか、サンプル出力集（HTML）で確認できます。</p>
+      <div class="cta-actions">
+        <a href="../examples/index.html" class="mega-pill">サンプル出力集を見る (HTML) &#8594;</a>
+        <a href="../examples/team-report.example.html" class="mega-pill mega-pill-pink">HTML レポート実例を直接開く &#8594;</a>
+      </div>
     </div>
   </main>
 </div>
@@ -1212,7 +1242,7 @@ Invoke-RestMethod `
 <footer>
   <div class="footer-inner">
     <span>Copilot Telemetry Advisor — 利用者（クライアント）導入・設定手順書</span>
-    <span>関連ドキュメント: <a href="admin-server-guide.html">管理者（サーバ）導入・運用手順書</a> ｜ <a href="../examples/README.md">サンプルデータ集</a></span>
+    <span>関連ドキュメント: <a href="admin-server-guide.html">管理者（サーバ）導入・運用手順書</a> ｜ <a href="../examples/index.html">サンプル出力集 (HTML)</a> ｜ <a href="../examples/team-report.example.html">HTML レポート実例</a></span>
   </div>
 </footer>
 

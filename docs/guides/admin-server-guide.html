@@ -153,6 +153,17 @@
     background: var(--c-surface-pink);
   }
 
+  .nav-links a.cta-coral {
+    border-radius: var(--radius-pill);
+    background: var(--cat-coral);
+    color: #ffffff;
+    border-color: var(--cat-coral);
+  }
+
+  .nav-links a.cta-coral:hover {
+    background: #e67272;
+  }
+
   .hero-en {
     font-size: 11px;
     font-weight: 700;
@@ -847,7 +858,8 @@
       <nav class="nav-links">
         <a href="admin-server-guide.html" class="active">管理者（サーバ）手順書</a>
         <a href="client-user-guide.html" class="pink-pill">利用者（クライアント）手順書</a>
-        <a href="../examples/README.md">サンプル出力集</a>
+        <a href="../examples/index.html">サンプル出力集 (HTML)</a>
+        <a href="../examples/team-report.example.html" class="cta-coral">HTML レポート実例</a>
       </nav>
     </div>
     <div class="hero-en">ADMIN SERVER SETUP &amp; OPERATIONS GUIDE</div>
@@ -873,7 +885,8 @@
       <li><a href="#network"><span class="dot" style="background:var(--cat-purple);"></span>4. 社内集約サーバ公開時の設定</a></li>
       <li><a href="#step3"><span class="dot" style="background:var(--cat-cyan);"></span>5. SQLite 取り込み・分析・検索</a></li>
       <li><a href="#step4"><span class="dot" style="background:var(--cat-pink);"></span>6. AI 改善提案レポート生成</a></li>
-      <li><a href="#ops"><span class="dot" style="background:var(--cat-green);"></span>7. 週次自動化と保守・障害対応</a></li>
+      <li><a href="#viz"><span class="dot" style="background:var(--cat-purple);"></span>7. 可視化 HTML レポート &amp; Web UI</a></li>
+      <li><a href="#ops"><span class="dot" style="background:var(--cat-green);"></span>8. 週次自動化と保守・障害対応</a></li>
     </ol>
     <div class="toc-note">
       <strong>&#128161; 使い方のヒント</strong><br>
@@ -1320,16 +1333,63 @@ dotnet run --project src/CopilotTelemetryAdvisor.Cli -- advise `
       <figure class="capture">
         <img src="images/admin-05-reports-preview.png" alt="Phase 2 サマリーと Phase 3 AI改善提案レポート出力プレビュー" onclick="openLightbox(this)">
         <figcaption>
-          <span>キャプチャ 5: 最終成果物イメージ（左: Phase 2 週次定量サマリー MD ／ 右: Phase 3 AI 改善提案レポート MD）</span>
+          <span>キャプチャ 5: Phase 2 週次定量サマリー MD と Phase 3 AI 改善提案レポート MD の出力例（<a href="../examples/index.html">HTML サンプル集で全文を見る</a>）</span>
           <span class="zoom-hint">&#128269; クリックで拡大</span>
         </figcaption>
       </figure>
     </section>
 
-    <!-- 7. Operations & Automation (Spot Green) -->
-    <section class="card" id="ops" data-theme="green">
+    <!-- 7. Hybrid Visualization HTML & Local Web UI (Phase 4 / Purple) -->
+    <section class="card" id="viz" data-theme="purple">
       <div class="sec-head">
         <span class="step-num">7</span>
+        <div class="sec-title-group">
+          <span class="sub-en">Phase 4 — Hybrid Visualization UI</span>
+          <h2>チーム共有 HTML レポート &amp; ローカル Web UI（Phase 4）</h2>
+        </div>
+      </div>
+      <p>Langfuse 代替の可視化層として、① チーム共有用の単一オフライン HTML レポート（<code>report</code>）と ② 推進担当向けの軽量ローカル Read-Only Web UI（<code>serve</code>）を備えています。どちらも CDN 不要（MIT ライセンス <code>Chart.js</code> をローカル同梱）で動作します。</p>
+
+      <div class="code-wrap">
+        <div class="code-bar"><span>PowerShell — Phase 4 単一 HTML レポート出力 / ローカル Web UI 起動</span><button class="copy-btn" onclick="copyCode(this)">コピー</button></div>
+        <pre><code># 1. チーム共有用の単一オフライン HTML レポートを生成（チャット本文・個人識別子は非掲載）
+dotnet run --project src/CopilotTelemetryAdvisor.Cli -- report `
+  --db "C:\ProgramData\copilot-telemetry-advisor\telemetry.db" `
+  --days 7 `
+  --out ".\output\team-report.html"
+
+#    ※ weekly 実行時に --html-out で同時生成することも可能
+dotnet run --project src/CopilotTelemetryAdvisor.Cli -- weekly `
+  --days 7 --repo "C:\work\your-target-repo" --purge-expired --html-out ".\output\team-report.html"
+
+# 2. 推進担当向けローカル Web UI を起動（Mode=ReadOnly で WAL DB に安全接続、127.0.0.1:5000 限定）
+dotnet run --project src/CopilotTelemetryAdvisor.Cli -- serve `
+  --db "C:\ProgramData\copilot-telemetry-advisor\telemetry.db" `
+  --reports-dir ".\output" `
+  --port 5000 --open</code></pre>
+      </div>
+
+      <figure class="capture">
+        <img src="images/admin-06-team-report-html.png" alt="Phase 4 チーム共有用・単一オフライン HTML レポート出力例" onclick="openLightbox(this)">
+        <figcaption>
+          <span>キャプチャ 6: Phase 4 単一 HTML レポート（<a href="../examples/team-report.example.html">実際のサンプル HTML をブラウザで開く &#8594;</a>）</span>
+          <span class="zoom-hint">&#128269; クリックで拡大</span>
+        </figcaption>
+      </figure>
+
+      <div class="callout">
+        <strong class="title">&#128274; Phase 4 プライバシー分離設計</strong>
+        <ul>
+          <li><strong>共有用 HTML レポート（<code>report</code>）</strong>：統計 KPI・日別モデル推移・加重キャッシュ率・ツールランキング・非効率パターン件数・AI 改善提案のみを含み、チャット本文やセッション ID は一切出力しません。</li>
+          <li><strong>ローカル Web UI（<code>serve</code>）</strong>：<code>127.0.0.1:5000</code> 限定で起動し、Trace &amp; Chat Viewer や SQLite FTS5 全文検索を使って推進担当者が詳細調査を行えます。</li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- 8. Operations & Automation (Spot Green) -->
+    <section class="card" id="ops" data-theme="green">
+      <div class="sec-head">
+        <span class="step-num">8</span>
         <div class="sec-title-group">
           <span class="sub-en">Weekly Operations &amp; Maintenance</span>
           <h2>週次自動運用（タスクスケジューラ）と保守・障害対応</h2>
@@ -1419,7 +1479,7 @@ dotnet run --project src/CopilotTelemetryAdvisor.Cli -- advise `
 <footer>
   <div class="footer-inner">
     <span>Copilot Telemetry Advisor — 管理者（サーバ）導入・運用手順書</span>
-    <span>関連ドキュメント: <a href="client-user-guide.html">利用者（クライアント）導入手順書</a> ｜ <a href="../examples/README.md">サンプルデータ集</a></span>
+    <span>関連ドキュメント: <a href="client-user-guide.html">利用者（クライアント）導入手順書</a> ｜ <a href="../examples/index.html">サンプル出力集 (HTML)</a> ｜ <a href="../examples/team-report.example.html">HTML レポート実例</a></span>
   </div>
 </footer>
 

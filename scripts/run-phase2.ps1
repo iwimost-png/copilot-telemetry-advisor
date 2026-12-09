@@ -37,6 +37,7 @@ param(
     [string]$From = "",
     [string]$To = "",
     [double]$TopPercent = 0,
+    [string]$Baseline = "",
     [int]$RetentionDays = 0,
     [switch]$SkipPurge,
     [switch]$Vacuum,
@@ -305,6 +306,10 @@ try {
     if ($TopPercent -gt 0) {
         $weeklyArgs.Add("--top-percent")
         $weeklyArgs.Add($TopPercent.ToString([System.Globalization.CultureInfo]::InvariantCulture))
+    }
+    if (-not [string]::IsNullOrWhiteSpace($Baseline)) {
+        $weeklyArgs.Add("--baseline")
+        $weeklyArgs.Add($Baseline)
     }
 
     if (-not [string]::IsNullOrWhiteSpace($HtmlOut)) {

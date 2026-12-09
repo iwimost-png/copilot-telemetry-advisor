@@ -36,6 +36,20 @@ public sealed class SessionAnalyzer
         return AnalyzeSessions(sessions, fromUtc, toUtc);
     }
 
+    public async Task<AnalysisReport> AnalyzePeriodWithPreviousBaselineAsync(
+        DateTimeOffset fromUtc,
+        DateTimeOffset toUtc,
+        CancellationToken cancellationToken = default)
+    {
+        var current = await AnalyzePeriodAsync(fromUtc, toUtc, cancellationToken);
+        var duration = toUtc - fromUtc;
+        var baselineFrom = fromUtc - duration;
+        var baselineTo = fromUtc;
+        var baseline = await AnalyzePeriodAsync(baselineFrom, baselineTo, cancellationToken);
+        var comparison = BaselineComparator.Compare(current, baseline, "previous-period-db");
+        return current with { BaselineComparison = comparison };
+    }
+
     /// <summary>
     /// Pure deterministic analysis over pre-loaded session data (sourced strictly from v_chat_spans + tool_calls).
     /// </summary>
@@ -57,7 +71,60 @@ public sealed class SessionAnalyzer
         var modelBuckets = new Dictionary<string, ModelAccumulator>(StringComparer.OrdinalIgnoreCase);
         var clientBuckets = new Dictionary<string, ClientAccumulator>(StringComparer.OrdinalIgnoreCase);
         var toolBuckets = new Dictionary<string, ToolAccumulator>(StringComparer.OrdinalIgnoreCase);
+        var recurringErrorBuckets = new Dictionary<string, RecurringErrorAccumulator>(StringComparer.OrdinalIgnoreCase);
+        var assetSignalBuckets = new Dictionary<string, AssetSignalAccumulator>(StringComparer.OrdinalIgnoreCase);
+        var dailyBuckets = new Dictionary<string, DailyAccumulator>(StringComparer.Ordinal);
+        var ruleBuckets = CanonicalAnomalyPatterns.ToDictionary(
+            p => p.RuleId,
+            p => new RuleAccumulator(p.RuleId, p.Category),
+            StringComparer.Ordinal);
+
         var evaluatedSessions = new List<InefficientSessionReport>();
+        var allSessionTurns = new List<long>(sessions.Count);
+        var allSessionInputs = new List<long>(sessions.Count);
+
+        int healthySessions = 0;
+        int flaggedSessions = 0;
+        long healthyTurnsSum = 0;
+        long flaggedTurnsSum = 0;
+        long healthyInputSum = 0;
+        long healthyCacheReadSum = 0;
+        long flaggedInputSum = 0;
+        long flaggedCacheReadSum = 0;
+        int overprovisionedHighTierSessions = 0;
+        long overprovisionedHighTierInputTokens = 0;
+        int lowCacheSessions = 0;
+        long lowCacheInputTokens = 0;
+
+        var thresholds = _options.Thresholds;
+
+        DailyAccumulator GetOrCreateDaily(string timestampUtc)
+        {
+            var dateKey = ExtractDateKey(timestampUtc);
+            if (!dailyBuckets.TryGetValue(dateKey, out var dAcc))
+            {
+                dAcc = new DailyAccumulator(dateKey);
+                dailyBuckets[dateKey] = dAcc;
+            }
+            return dAcc;
+        }
+
+        void RecordAssetSignal(string identifier, string signalKind, string sessionId, bool isError, string timestampUtc)
+        {
+            var key = $"{signalKind}\0{identifier}";
+            if (!assetSignalBuckets.TryGetValue(key, out var sAcc))
+            {
+                sAcc = new AssetSignalAccumulator(identifier, signalKind);
+                assetSignalBuckets[key] = sAcc;
+            }
+            sAcc.InvocationCount++;
+            sAcc.SessionIds.Add(sessionId);
+            if (isError) sAcc.ErrorCount++;
+            if (sAcc.LastSeenUtc is null || string.Compare(timestampUtc, sAcc.LastSeenUtc, StringComparison.Ordinal) > 0)
+            {
+                sAcc.LastSeenUtc = timestampUtc;
+            }
+        }
 
         foreach (var session in sessions)
         {
@@ -67,6 +134,8 @@ public sealed class SessionAnalyzer
                 clientBuckets[session.SourceClient] = cAcc;
             }
             cAcc.SessionCount++;
+
+            var sessionDailyKeys = new HashSet<string>(StringComparer.Ordinal);
 
             // Aggregate chat-span metrics only (invoke_agent spans are excluded by v_chat_spans)
             foreach (var chat in session.ChatSpans)
@@ -96,12 +165,31 @@ public sealed class SessionAnalyzer
                 acc.CacheReadInputTokens += chat.CacheReadInputTokens;
                 acc.CacheCreationInputTokens += chat.CacheCreationInputTokens;
                 acc.DurationsMs.Add(Math.Max(0, chat.DurationMs));
+
+                var dAcc = GetOrCreateDaily(chat.StartTimeUtc);
+                dAcc.SessionIds.Add(session.SessionId);
+                sessionDailyKeys.Add(dAcc.DateUtc);
+                dAcc.ChatTurns++;
+                dAcc.InputTokens += chat.InputTokens;
+                dAcc.OutputTokens += chat.OutputTokens;
+                dAcc.CacheReadInputTokens += chat.CacheReadInputTokens;
             }
+
+            // Track per-session tool error streaks & recurring error signatures
+            string? prevToolName = null;
+            int sameToolStreak = 0;
+            bool sameToolStreakHadError = false;
+            int toolErrStreak = 0;
+            string? prevErrClusterKey = null;
+            int sameClusterErrStreak = 0;
 
             foreach (var tc in session.ToolCalls)
             {
+                var dur = Math.Max(0, tc.DurationMs);
+                var category = ToolClassifier.ClassifyTool(tc.ToolName, tc.AttributesJson);
+
                 totalToolCalls++;
-                totalToolDurationMs += Math.Max(0, tc.DurationMs);
+                totalToolDurationMs += dur;
                 cAcc.ToolCalls++;
                 if (tc.IsError)
                 {
@@ -111,17 +199,164 @@ public sealed class SessionAnalyzer
 
                 if (!toolBuckets.TryGetValue(tc.ToolName, out var tAcc))
                 {
-                    tAcc = new ToolAccumulator(tc.ToolName);
+                    tAcc = new ToolAccumulator(tc.ToolName, category);
                     toolBuckets[tc.ToolName] = tAcc;
                 }
+                else if (tAcc.Category == ToolClassifier.CategoryBuiltIn && category != ToolClassifier.CategoryBuiltIn)
+                {
+                    tAcc.Category = category;
+                }
+
                 tAcc.TotalCalls++;
-                if (tc.IsError) tAcc.ErrorCount++;
+                tAcc.TotalDurationMs += dur;
+
+                var dAcc = GetOrCreateDaily(tc.StartTimeUtc);
+                dAcc.SessionIds.Add(session.SessionId);
+                sessionDailyKeys.Add(dAcc.DateUtc);
+                dAcc.ToolCalls++;
+
+                if (string.Equals(tc.ToolName, prevToolName, StringComparison.OrdinalIgnoreCase))
+                {
+                    sameToolStreak++;
+                    if (tc.IsError) sameToolStreakHadError = true;
+                }
+                else
+                {
+                    prevToolName = tc.ToolName;
+                    sameToolStreak = 1;
+                    sameToolStreakHadError = tc.IsError;
+                    toolErrStreak = 0;
+                }
+
+                if (sameToolStreakHadError && sameToolStreak >= thresholds.MinConsecutiveSameToolRetries)
+                {
+                    tAcc.ConsecutiveRetrySessionIds.Add(session.SessionId);
+                }
+
+                if (tc.IsError)
+                {
+                    tAcc.ErrorCount++;
+                    tAcc.ErrorSessionIds.Add(session.SessionId);
+                    dAcc.ToolErrors++;
+
+                    toolErrStreak++;
+                    if (toolErrStreak >= thresholds.MinConsecutiveToolErrors)
+                    {
+                        tAcc.ConsecutiveRetrySessionIds.Add(session.SessionId);
+                    }
+
+                    var signature = CrossSessionSignalExtractor.NormalizeToolErrorSignature(tc.ErrorType, tc.ResultExcerpt);
+                    var clusterKey = $"{tc.ToolName}\0{signature}";
+                    if (!recurringErrorBuckets.TryGetValue(clusterKey, out var rAcc))
+                    {
+                        rAcc = new RecurringErrorAccumulator(tc.ToolName, category, signature);
+                        recurringErrorBuckets[clusterKey] = rAcc;
+                    }
+                    else if (rAcc.Category == ToolClassifier.CategoryBuiltIn && category != ToolClassifier.CategoryBuiltIn)
+                    {
+                        rAcc.Category = category;
+                    }
+
+                    rAcc.OccurrenceCount++;
+                    rAcc.TotalDurationMs += dur;
+                    if (rAcc.SessionIds.Add(session.SessionId) && rAcc.SampleSessionIds.Count < 5)
+                    {
+                        rAcc.SampleSessionIds.Add(session.SessionId);
+                    }
+                    rAcc.SampleErrorType ??= TruncateCompact(tc.ErrorType, 120);
+                    rAcc.SampleArgumentsExcerpt ??= TruncateCompact(tc.ArgumentsExcerpt, 240);
+                    rAcc.SampleResultExcerpt ??= TruncateCompact(tc.ResultExcerpt, 240);
+
+                    if (string.Equals(clusterKey, prevErrClusterKey, StringComparison.OrdinalIgnoreCase))
+                    {
+                        sameClusterErrStreak++;
+                    }
+                    else
+                    {
+                        prevErrClusterKey = clusterKey;
+                        sameClusterErrStreak = 1;
+                    }
+
+                    if (sameClusterErrStreak >= thresholds.MinConsecutiveToolErrors)
+                    {
+                        rAcc.ConsecutiveRetrySessionIds.Add(session.SessionId);
+                    }
+                }
+                else
+                {
+                    toolErrStreak = 0;
+                    prevErrClusterKey = null;
+                    sameClusterErrStreak = 0;
+                }
+
+                // Extract Skill / Asset signals from tool call
+                foreach (var (identifier, signalKind) in CrossSessionSignalExtractor.ExtractToolCallAssetSignals(tc))
+                {
+                    RecordAssetSignal(identifier, signalKind, session.SessionId, tc.IsError, tc.StartTimeUtc);
+                }
+            }
+
+            // Extract Skill / Prompt / Agent / Instruction signals from non-system chat turns
+            foreach (var (identifier, signalKind, tsUtc) in CrossSessionSignalExtractor.ExtractChatAssetSignals(
+                         session.ChatSpans,
+                         hasToolCallSpans: session.ToolCalls.Count > 0))
+            {
+                RecordAssetSignal(identifier, signalKind, session.SessionId, isError: false, tsUtc);
+            }
+
+            if (sessionDailyKeys.Count == 0 && !string.IsNullOrWhiteSpace(session.StartedAtUtc))
+            {
+                var dAcc = GetOrCreateDaily(session.StartedAtUtc);
+                dAcc.SessionIds.Add(session.SessionId);
+                sessionDailyKeys.Add(dAcc.DateUtc);
             }
 
             var scored = EvaluateSession(session);
+            allSessionTurns.Add(scored.ChatTurns);
+            allSessionInputs.Add(scored.TotalInputTokens);
+
+            if (scored.TotalInputTokens >= thresholds.MinInputTokensForCacheCheck &&
+                scored.WeightedCacheHitRatePct < thresholds.MinCacheHitRatePct)
+            {
+                lowCacheSessions++;
+                lowCacheInputTokens += scored.TotalInputTokens;
+            }
+
             if (scored.InefficiencyScore > 0)
             {
+                flaggedSessions++;
+                flaggedTurnsSum += scored.ChatTurns;
+                flaggedInputSum += scored.TotalInputTokens;
+                flaggedCacheReadSum += scored.TotalCacheReadInputTokens;
                 evaluatedSessions.Add(scored);
+
+                foreach (var dateKey in sessionDailyKeys)
+                {
+                    dailyBuckets[dateKey].FlaggedSessionIds.Add(session.SessionId);
+                }
+
+                foreach (var rule in scored.TriggeredRules)
+                {
+                    if (ruleBuckets.TryGetValue(rule.RuleId, out var rBucket))
+                    {
+                        rBucket.SessionCount++;
+                        rBucket.TotalInputTokensInSessions += scored.TotalInputTokens;
+                        rBucket.TotalToolErrorsInSessions += scored.ToolErrorCount;
+                    }
+
+                    if (rule.RuleId == "R4_OVERPROVISIONED_MODEL")
+                    {
+                        overprovisionedHighTierSessions++;
+                        overprovisionedHighTierInputTokens += scored.TotalInputTokens;
+                    }
+                }
+            }
+            else
+            {
+                healthySessions++;
+                healthyTurnsSum += scored.ChatTurns;
+                healthyInputSum += scored.TotalInputTokens;
+                healthyCacheReadSum += scored.TotalCacheReadInputTokens;
             }
         }
 
@@ -184,19 +419,154 @@ public sealed class SessionAnalyzer
         var topFailedTools = toolBuckets.Values
             .Where(t => t.ErrorCount > 0)
             .OrderByDescending(t => t.ErrorCount)
+            .ThenByDescending(t => t.ErrorSessionIds.Count)
             .ThenByDescending(t => t.TotalCalls)
             .ThenBy(t => t.ToolName, StringComparer.OrdinalIgnoreCase)
             .Take(15)
             .Select(t => new ToolFailureSummary
             {
                 ToolName = t.ToolName,
+                Category = t.Category,
                 TotalCalls = t.TotalCalls,
                 ErrorCount = t.ErrorCount,
-                ErrorRatePct = t.TotalCalls > 0
-                    ? Math.Round((double)t.ErrorCount / t.TotalCalls * 100.0, 2, MidpointRounding.AwayFromZero)
-                    : 0.0
+                ErrorRatePct = ComputeRatePct(t.ErrorCount, t.TotalCalls),
+                AffectedSessionCount = t.ErrorSessionIds.Count,
+                ConsecutiveRetrySessionCount = t.ConsecutiveRetrySessionIds.Count,
+                AvgDurationMs = t.TotalCalls > 0 ? Math.Round((double)t.TotalDurationMs / t.TotalCalls, 1) : 0.0
             })
             .ToList();
+
+        var toolCategories = new[] { ToolClassifier.CategoryMcp, ToolClassifier.CategorySkill, ToolClassifier.CategoryBuiltIn }
+            .Select(cat =>
+            {
+                var inCat = toolBuckets.Values.Where(t => t.Category == cat).ToList();
+                var calls = inCat.Sum(t => t.TotalCalls);
+                var errs = inCat.Sum(t => t.ErrorCount);
+                return new ToolCategorySummary
+                {
+                    Category = cat,
+                    DistinctTools = inCat.Count,
+                    TotalCalls = calls,
+                    ErrorCount = errs,
+                    ErrorRatePct = ComputeRatePct(errs, calls)
+                };
+            })
+            .ToList();
+
+        var topUsedTools = toolBuckets.Values
+            .OrderByDescending(t => t.TotalCalls)
+            .ThenByDescending(t => t.ErrorCount)
+            .ThenBy(t => t.ToolName, StringComparer.OrdinalIgnoreCase)
+            .Take(20)
+            .Select(t => new ToolUsageSummary
+            {
+                ToolName = t.ToolName,
+                Category = t.Category,
+                TotalCalls = t.TotalCalls,
+                ErrorCount = t.ErrorCount,
+                ErrorRatePct = ComputeRatePct(t.ErrorCount, t.TotalCalls),
+                AvgDurationMs = t.TotalCalls > 0 ? Math.Round((double)t.TotalDurationMs / t.TotalCalls, 1) : 0.0
+            })
+            .ToList();
+
+        var recurringToolErrors = recurringErrorBuckets.Values
+            .OrderByDescending(r => r.SessionIds.Count)
+            .ThenByDescending(r => r.OccurrenceCount)
+            .ThenByDescending(r => r.ConsecutiveRetrySessionIds.Count)
+            .ThenBy(r => r.ToolName, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(r => r.ErrorSignature, StringComparer.OrdinalIgnoreCase)
+            .Take(25)
+            .Select(r => new RecurringToolErrorCluster
+            {
+                ToolName = r.ToolName,
+                Category = r.Category,
+                ErrorSignature = r.ErrorSignature,
+                OccurrenceCount = r.OccurrenceCount,
+                AffectedSessionCount = r.SessionIds.Count,
+                AffectedSessionRatioPct = ComputeRatePct(r.SessionIds.Count, sessions.Count),
+                ConsecutiveRetrySessionCount = r.ConsecutiveRetrySessionIds.Count,
+                TotalDurationMs = r.TotalDurationMs,
+                SampleSessionIds = r.SampleSessionIds,
+                SampleErrorType = r.SampleErrorType,
+                SampleArgumentsExcerpt = r.SampleArgumentsExcerpt,
+                SampleResultExcerpt = r.SampleResultExcerpt
+            })
+            .ToList();
+
+        var observedAssetSignals = assetSignalBuckets.Values
+            .OrderByDescending(s => s.SessionIds.Count)
+            .ThenByDescending(s => s.InvocationCount)
+            .ThenBy(s => s.SignalKind, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(s => s.Identifier, StringComparer.OrdinalIgnoreCase)
+            .Take(100)
+            .Select(s => new ObservedAssetSignal
+            {
+                Identifier = s.Identifier,
+                SignalKind = s.SignalKind,
+                InvocationCount = s.InvocationCount,
+                SessionCount = s.SessionIds.Count,
+                ErrorCount = s.ErrorCount,
+                LastSeenUtc = s.LastSeenUtc
+            })
+            .ToList();
+
+        var anomalyPatterns = CanonicalAnomalyPatterns
+            .Select(p =>
+            {
+                var r = ruleBuckets[p.RuleId];
+                return new RuleDistributionSummary
+                {
+                    RuleId = r.RuleId,
+                    Category = r.Category,
+                    SessionCount = r.SessionCount,
+                    SessionRatioPct = ComputeRatePct(r.SessionCount, sessions.Count),
+                    TotalInputTokensInSessions = r.TotalInputTokensInSessions,
+                    TotalToolErrorsInSessions = r.TotalToolErrorsInSessions
+                };
+            })
+            .ToList();
+
+        var dailyTrend = dailyBuckets.Values
+            .OrderBy(d => d.DateUtc, StringComparer.Ordinal)
+            .Select(d => new DailyAnalysisPoint
+            {
+                DateUtc = d.DateUtc,
+                SessionCount = d.SessionIds.Count,
+                FlaggedSessionCount = d.FlaggedSessionIds.Count,
+                ChatTurns = d.ChatTurns,
+                ToolCalls = d.ToolCalls,
+                ToolErrors = d.ToolErrors,
+                InputTokens = d.InputTokens,
+                OutputTokens = d.OutputTokens,
+                CacheReadInputTokens = d.CacheReadInputTokens,
+                WeightedCacheHitRatePct = MetricsCalculator.ComputeWeightedCacheHitRatePct(d.CacheReadInputTokens, d.InputTokens)
+            })
+            .ToList();
+
+        var crossSession = new CrossSessionSummary
+        {
+            HealthySessions = healthySessions,
+            FlaggedSessions = flaggedSessions,
+            FlaggedSessionRatioPct = ComputeRatePct(flaggedSessions, sessions.Count),
+            HealthyAvgTurns = healthySessions > 0 ? Math.Round((double)healthyTurnsSum / healthySessions, 1) : 0.0,
+            FlaggedAvgTurns = flaggedSessions > 0 ? Math.Round((double)flaggedTurnsSum / flaggedSessions, 1) : 0.0,
+            HealthyWeightedCacheHitRatePct = MetricsCalculator.ComputeWeightedCacheHitRatePct(healthyCacheReadSum, healthyInputSum),
+            FlaggedWeightedCacheHitRatePct = MetricsCalculator.ComputeWeightedCacheHitRatePct(flaggedCacheReadSum, flaggedInputSum),
+            MedianTurnsPerSession = ComputeMedian(allSessionTurns),
+            P90TurnsPerSession = (int)ComputePercentile(allSessionTurns, 0.90),
+            MedianInputTokensPerSession = (long)Math.Round(ComputeMedian(allSessionInputs)),
+            P90InputTokensPerSession = ComputePercentile(allSessionInputs, 0.90),
+            OverprovisionedHighTierSessions = overprovisionedHighTierSessions,
+            OverprovisionedHighTierInputTokens = overprovisionedHighTierInputTokens,
+            LowCacheSessions = lowCacheSessions,
+            LowCacheInputTokens = lowCacheInputTokens,
+            AnomalyPatterns = anomalyPatterns,
+            ToolCategories = toolCategories,
+            TopUsedTools = topUsedTools,
+            RecurringToolErrors = recurringToolErrors,
+            ObservedAssetSignals = observedAssetSignals,
+            DailyTrend = dailyTrend
+        };
 
         // Select top 5-10% (configured TopPercent) among flagged sessions, respecting Min/Max guards
         var orderedFlagged = evaluatedSessions
@@ -237,7 +607,8 @@ public sealed class SessionAnalyzer
                 SelectedSessions = selected.Count,
                 ConfiguredTopPercent = _options.TopPercent
             },
-            InefficientSessions = selected
+            InefficientSessions = selected,
+            CrossSession = crossSession
         };
     }
 
@@ -772,6 +1143,25 @@ public sealed class SessionAnalyzer
         return sorted[idx];
     }
 
+    private static double ComputeMedian(List<long> values)
+    {
+        if (values.Count == 0) return 0.0;
+        var sorted = values.OrderBy(v => v).ToList();
+        int mid = sorted.Count / 2;
+        if (sorted.Count % 2 == 1)
+            return sorted[mid];
+        return Math.Round((sorted[mid - 1] + sorted[mid]) / 2.0, 1, MidpointRounding.AwayFromZero);
+    }
+
+    private static double ComputeRatePct(int numerator, int denominator)
+    {
+        if (denominator <= 0 || numerator <= 0) return 0.0;
+        return Math.Round((double)numerator / denominator * 100.0, 2, MidpointRounding.AwayFromZero);
+    }
+
+    private static string ExtractDateKey(string utcTimestamp) =>
+        utcTimestamp.Length >= 10 ? utcTimestamp[..10] : "unknown";
+
     private static string? TruncateCompact(string? text, int maxChars)
     {
         if (string.IsNullOrWhiteSpace(text)) return null;
@@ -803,10 +1193,61 @@ public sealed class SessionAnalyzer
         public long CacheReadInputTokens { get; set; }
     }
 
-    private sealed class ToolAccumulator(string toolName)
+    private sealed class ToolAccumulator(string toolName, string category)
     {
         public string ToolName { get; } = toolName;
+        public string Category { get; set; } = category;
         public int TotalCalls { get; set; }
         public int ErrorCount { get; set; }
+        public long TotalDurationMs { get; set; }
+        public HashSet<string> ErrorSessionIds { get; } = new(StringComparer.Ordinal);
+        public HashSet<string> ConsecutiveRetrySessionIds { get; } = new(StringComparer.Ordinal);
+    }
+
+    private sealed class RecurringErrorAccumulator(string toolName, string category, string errorSignature)
+    {
+        public string ToolName { get; } = toolName;
+        public string Category { get; set; } = category;
+        public string ErrorSignature { get; } = errorSignature;
+        public int OccurrenceCount { get; set; }
+        public long TotalDurationMs { get; set; }
+        public HashSet<string> SessionIds { get; } = new(StringComparer.Ordinal);
+        public List<string> SampleSessionIds { get; } = [];
+        public HashSet<string> ConsecutiveRetrySessionIds { get; } = new(StringComparer.Ordinal);
+        public string? SampleErrorType { get; set; }
+        public string? SampleArgumentsExcerpt { get; set; }
+        public string? SampleResultExcerpt { get; set; }
+    }
+
+    private sealed class AssetSignalAccumulator(string identifier, string signalKind)
+    {
+        public string Identifier { get; } = identifier;
+        public string SignalKind { get; } = signalKind;
+        public int InvocationCount { get; set; }
+        public HashSet<string> SessionIds { get; } = new(StringComparer.Ordinal);
+        public int ErrorCount { get; set; }
+        public string? LastSeenUtc { get; set; }
+    }
+
+    private sealed class DailyAccumulator(string dateUtc)
+    {
+        public string DateUtc { get; } = dateUtc;
+        public HashSet<string> SessionIds { get; } = new(StringComparer.Ordinal);
+        public HashSet<string> FlaggedSessionIds { get; } = new(StringComparer.Ordinal);
+        public int ChatTurns { get; set; }
+        public int ToolCalls { get; set; }
+        public int ToolErrors { get; set; }
+        public long InputTokens { get; set; }
+        public long OutputTokens { get; set; }
+        public long CacheReadInputTokens { get; set; }
+    }
+
+    private sealed class RuleAccumulator(string ruleId, string category)
+    {
+        public string RuleId { get; } = ruleId;
+        public string Category { get; } = category;
+        public int SessionCount { get; set; }
+        public long TotalInputTokensInSessions { get; set; }
+        public int TotalToolErrorsInSessions { get; set; }
     }
 }

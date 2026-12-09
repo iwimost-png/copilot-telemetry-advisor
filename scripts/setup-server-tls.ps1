@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    One-click server setup for Direct TLS OTLP/HTTPS collection on Windows (no reverse proxy needed).
+    One-click server setup for Direct TLS 1.3 OTLP/HTTPS collection on Windows (no reverse proxy needed).
 
 .DESCRIPTION
     Automates everything required to run Copilot Telemetry Advisor securely over an internal LAN:
@@ -9,24 +9,29 @@
          IPv4 addresses (pure Windows PowerShell/.NET, zero OpenSSL dependency). Or uses existing
          PEM certs if -ExistingCertPath / -ExistingKeyPath are supplied.
       2. Restricts private key NTFS permissions to SYSTEM and Administrators (when elevated).
-      3. Runs `scripts/setup-otelcol.ps1` with `otel-collector/config.yaml` + `otel-collector/config.tls.yaml`,
+      3. Runs `scripts/setup-otelcol.ps1` with `otel-collector/config.yaml` + `otel-collector/config.tls.yaml`
+         (TLS 1.3 enforced by default; pass `-TlsMinVersion 1.2` for Windows 10 SChannel compatibility),
          validating the TLS config and registering/starting Windows Service `CopilotOtelCollector`.
       4. Configures a scoped Windows Firewall inbound rule on TCP port 4318 restricted to corporate
          private subnets (RFC1918 by default, or explicit -AllowedSubnets).
       5. Builds a ready-to-share `client-setup` bundle (`dist\client-setup\` by default) containing
          `install-client.bat`, `install-client.ps1`, `copilot-otel-ca.crt` (public cert only), and
          `client-config.json` so developers can configure their PC with 1 double-click.
-      6. Runs `scripts/test-otlp.ps1` over HTTPS verifying TLS validation + masking + JSONL write.
+      6. Runs `scripts/test-otlp.ps1` over HTTPS verifying TLS 1.3 negotiation + masking + JSONL write.
 
     Compatible with Windows PowerShell 5.1 and PowerShell 7+.
 
 .EXAMPLE
-    # 1-click setup (right-click -> Run as Administrator, or double-click setup-server-tls.bat)
+    # 1-click TLS 1.3 setup (right-click -> Run as Administrator, or double-click setup-server-tls.bat)
     .\scripts\setup-server-tls.ps1
 
 .EXAMPLE
-    # Custom corporate FQDN and restricted subnet
+    # Custom corporate FQDN and restricted subnet (TLS 1.3 enforced)
     .\scripts\setup-server-tls.ps1 -ServerHost "copilot-otel.corp.local" -AllowedSubnets "192.168.10.0/24,10.20.0.0/16"
+
+.EXAMPLE
+    # Enable TLS 1.2 compatibility fallback alongside TLS 1.3 (e.g., Windows 10 SChannel clients)
+    .\scripts\setup-server-tls.ps1 -TlsMinVersion 1.2
 #>
 [CmdletBinding()]
 param(
@@ -46,6 +51,10 @@ param(
     [string]$ServiceName = "CopilotOtelCollector",
     [string]$Version = "0.166.0",
     [string]$InstallDir = "",
+    [ValidateSet("1.2", "1.3")]
+    [string]$TlsMinVersion = "1.3",
+    [ValidateSet(2048, 3072, 4096)]
+    [int]$KeySize = 2048,
     [int]$CaValidYears = 5,
     [int]$ServerCertValidDays = 825,
     [switch]$RenewCa,
@@ -60,15 +69,21 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
-# Ensure TLS 1.2 (and 1.3 where supported) on Windows PowerShell 5.1
+# Ensure TLS 1.2 and (where supported by OS/.NET) TLS 1.3 on Windows PowerShell 5.1
 try {
-    $proto = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-    if ([Enum]::GetNames([Net.SecurityProtocolType]) -contains "Tls13") {
-        $proto = $proto -bor [Net.SecurityProtocolType]::Tls13
-    }
-    [Net.ServicePointManager]::SecurityProtocol = $proto
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 } catch {
     # Ignore on platforms where SecurityProtocol is managed by OS
+}
+try {
+    $tls13Flag = if ([Enum]::GetNames([Net.SecurityProtocolType]) -contains "Tls13") {
+        [Net.SecurityProtocolType]::Tls13
+    } else {
+        [Net.SecurityProtocolType]12288
+    }
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor $tls13Flag
+} catch {
+    # OS / .NET runtime does not support TLS 1.3; TLS 1.2 remains active
 }
 
 if (-not ("CopilotPemCertBuilder" -as [type])) {
@@ -162,7 +177,11 @@ public static class CopilotPemCertBuilder {
     }
 
     public static void CreateCa(string pfxPath, string crtPath, int validYears) {
-        using (var rsa = RSA.Create(2048)) {
+        CreateCa(pfxPath, crtPath, validYears, 2048);
+    }
+
+    public static void CreateCa(string pfxPath, string crtPath, int validYears, int keySize) {
+        using (var rsa = RSA.Create(keySize)) {
             var req = new CertificateRequest(
                 "CN=Copilot Telemetry Advisor Internal CA",
                 rsa,
@@ -189,9 +208,21 @@ public static class CopilotPemCertBuilder {
         string[] dnsNames,
         string[] ipAddresses,
         int validDays) {
+        CreateSanServerCert(caPfxPath, serverCrtPath, serverKeyPath, primaryCn, dnsNames, ipAddresses, validDays, 2048);
+    }
+
+    public static void CreateSanServerCert(
+        string caPfxPath,
+        string serverCrtPath,
+        string serverKeyPath,
+        string primaryCn,
+        string[] dnsNames,
+        string[] ipAddresses,
+        int validDays,
+        int keySize) {
 
         using (var caCert = new X509Certificate2(caPfxPath, string.Empty, X509KeyStorageFlags.Exportable))
-        using (var srvKey = RSA.Create(2048)) {
+        using (var srvKey = RSA.Create(keySize)) {
             var req = new CertificateRequest(
                 "CN=" + primaryCn,
                 srvKey,
@@ -411,9 +442,12 @@ try {
     $ResolvedDataDir = (Resolve-Path -LiteralPath $DataDir).Path
     $ResolvedBundleDir = (Resolve-Path -LiteralPath $ClientBundleDir).Path
 
+    $tlsPolicyLabel = if ($TlsMinVersion -eq "1.3") { "TLS 1.3 enforced (min=1.3, max=1.3)" } else { "TLS 1.3 preferred / TLS 1.2 compat (min=1.2, max=1.3)" }
+
     Write-Host "=== Copilot Telemetry Advisor: Server Direct TLS Setup ===" -ForegroundColor Cyan
     Write-Host "[Config] ServerHost   : $ServerHost"
     Write-Host "[Config] Listen       : ${BindAddress}:${Port}"
+    Write-Host "[Config] TLS Policy   : $tlsPolicyLabel"
     Write-Host "[Config] DataDir      : $ResolvedDataDir"
     Write-Host "[Config] CertDir      : $ResolvedCertDir"
     Write-Host "[Config] ClientBundle : $ResolvedBundleDir"
@@ -454,8 +488,8 @@ try {
         }
 
         if ($needNewCa) {
-            Write-Host "[TLS] Generating Internal Root CA ($CaValidYears years)..."
-            [CopilotPemCertBuilder]::CreateCa($caPfxPath, $caCrtPath, $CaValidYears)
+            Write-Host "[TLS] Generating Internal Root CA (RSA $KeySize, $CaValidYears years)..."
+            [CopilotPemCertBuilder]::CreateCa($caPfxPath, $caCrtPath, $CaValidYears, $KeySize)
             Protect-PrivateKeyAcl -FilePath $caPfxPath
             $RenewServerCert = $true
             Write-Host "[OK] Created Root CA: $caCrtPath" -ForegroundColor Green
@@ -498,7 +532,7 @@ try {
         }
 
         if ($needNewServer) {
-            Write-Host "[TLS] Issuing SAN server certificate (DNS: $($dnsSet -join ', ') | IP: $($ipSet -join ', '))..."
+            Write-Host "[TLS] Issuing SAN server certificate (RSA $KeySize | DNS: $($dnsSet -join ', ') | IP: $($ipSet -join ', '))..."
             [CopilotPemCertBuilder]::CreateSanServerCert(
                 $caPfxPath,
                 $serverCrtPath,
@@ -506,7 +540,8 @@ try {
                 $ServerHost,
                 [string[]]@($dnsSet),
                 [string[]]@($ipSet),
-                $ServerCertValidDays
+                $ServerCertValidDays,
+                $KeySize
             )
             Protect-PrivateKeyAcl -FilePath $serverKeyPath
             Write-Host "[OK] Created Server Cert: $serverCrtPath" -ForegroundColor Green
@@ -519,7 +554,7 @@ try {
 
     # 2. Setup otelcol-contrib with Direct TLS overlay and Windows Service
     Write-Host ""
-    Write-Host "[Collector] Configuring otelcol-contrib in Direct TLS mode..."
+    Write-Host "[Collector] Configuring otelcol-contrib in Direct TLS mode ($tlsPolicyLabel)..."
     $otelSetupArgs = @{
         Version            = $Version
         DataDir            = $ResolvedDataDir
@@ -528,6 +563,7 @@ try {
         ListenEndpoint     = "${BindAddress}:${Port}"
         TlsCertFile        = $serverCrtPath
         TlsKeyFile         = $serverKeyPath
+        TlsMinVersion      = $TlsMinVersion
         ServiceName        = $ServiceName
     }
     if (-not [string]::IsNullOrWhiteSpace($InstallDir)) {
@@ -589,6 +625,7 @@ try {
     $endpointUrl = "https://${ServerHost}:${Port}"
     $clientCfgObj = [ordered]@{
         otlpEndpoint    = $endpointUrl
+        tlsMinVersion   = $TlsMinVersion
         captureContent  = $true
         captureIdentity = $false
         generatedAtUtc  = [DateTimeOffset]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ", [System.Globalization.CultureInfo]::InvariantCulture)
@@ -596,7 +633,7 @@ try {
     $clientCfgJson = $clientCfgObj | ConvertTo-Json
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
     [System.IO.File]::WriteAllText((Join-Path $ResolvedBundleDir "client-config.json"), $clientCfgJson + "`r`n", $utf8NoBom)
-    Write-Host "[OK] Client setup bundle created (public CA + client-config.json -> $endpointUrl)." -ForegroundColor Green
+    Write-Host "[OK] Client setup bundle created (public CA + client-config.json -> $endpointUrl, tlsMinVersion=$TlsMinVersion)." -ForegroundColor Green
 
     # 5. Live HTTPS + Masking Verification
     if (-not $SkipVerify -and -not $NoService) {
@@ -630,6 +667,9 @@ try {
         if (-not [string]::IsNullOrWhiteSpace($caCrtForClients)) {
             $testArgs["CaCertPath"] = $caCrtForClients
         }
+        if ($TlsMinVersion -eq "1.3") {
+            $testArgs["RequireTls13"] = $true
+        }
         & $TestOtlpScript @testArgs
         if ($LASTEXITCODE -ne 0) {
             throw "test-otlp.ps1 verification failed with exit code $LASTEXITCODE."
@@ -640,6 +680,7 @@ try {
     Write-Host "=================================================================" -ForegroundColor Cyan
     Write-Host " Direct TLS Server Setup Complete!" -ForegroundColor Green
     Write-Host " OTLP HTTPS Endpoint : $endpointUrl" -ForegroundColor Green
+    Write-Host " TLS Policy          : $tlsPolicyLabel" -ForegroundColor Green
     Write-Host " Client Bundle Folder: $ResolvedBundleDir" -ForegroundColor Cyan
     Write-Host ""
     Write-Host " How to onboard team members (1-Click):" -ForegroundColor Yellow

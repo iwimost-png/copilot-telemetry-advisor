@@ -396,4 +396,220 @@ public sealed class MetricsAndAnalyzerTests : IDisposable
         var plainExcerpt = SessionAnalyzer.ExtractReadableTurnExcerpt("[INFO] Plain text message", 200, isInput: true);
         Assert.Equal("[INFO] Plain text message", plainExcerpt);
     }
+
+    [Fact]
+    public void Analyzer_ComputesCrossSessionRecurringErrors_RuleDistributions_AndToolCategories()
+    {
+        var t0 = new DateTimeOffset(2026, 12, 1, 9, 0, 0, TimeSpan.Zero);
+        // Low TopPercent so only 1 of 4 sessions is selected, proving CrossSession aggregates ALL sessions!
+        var options = new AnalysisOptions { TopPercent = 10.0, MinSelectedSessions = 1, MaxSelectedSessions = 1 };
+        var analyzer = new SessionAnalyzer(new TelemetryRepository(_dbPath), options);
+
+        // Session 1: 2 consecutive CS0246 errors on Windows path + Skill tool call
+        var s1 = new SessionAnalysisData(
+            "sess-1", "vscode-chat", TelemetryRepository.FormatUtc(t0), TelemetryRepository.FormatUtc(t0.AddMinutes(3)),
+            [new(1, "t1", "c1", "claude-sonnet-4", 1000, TelemetryRepository.FormatUtc(t0), 300, 12_000, 300, 9_600, 0, "fix build", "checking")],
+            [
+                new(1, "sess-1", "run_in_terminal", "tc1", true, "Command exited with code 1", 400, "{\"cmd\":\"dotnet build\"}",
+                    @"C:\work\repo\src\Auth\TokenService.cs(42,15): error CS0246: The type or namespace name 'ITokenValidator' could not be found",
+                    1000, TelemetryRepository.FormatUtc(t0.AddSeconds(10))),
+                new(2, "sess-1", "run_in_terminal", "tc2", true, "Command exited with code 1", 450, "{\"cmd\":\"dotnet build\"}",
+                    @"C:\work\repo\src\Auth\LoginHandler.cs(18,9): error CS0246: The type or namespace name 'ITokenValidator' could not be found",
+                    2000, TelemetryRepository.FormatUtc(t0.AddSeconds(20))),
+                new(3, "sess-1", "skill_build-fix", "tc3", false, null, 120, "{}", "ok", 3000, TelemetryRepository.FormatUtc(t0.AddSeconds(30)))
+            ]);
+
+        // Session 2: Same CS0246 error on Linux path (only 1 error so not flagged by R2, yet MUST be counted in cross-session!)
+        var s2 = new SessionAnalysisData(
+            "sess-2", "copilot-cli", TelemetryRepository.FormatUtc(t0.AddDays(1)), TelemetryRepository.FormatUtc(t0.AddDays(1).AddMinutes(1)),
+            [new(2, "t2", "c2", "gpt-4.1-mini", 4000, TelemetryRepository.FormatUtc(t0.AddDays(1)), 200, 5_000, 200, 4_000, 0, "build", "ok")],
+            [
+                new(4, "sess-2", "run_in_terminal", "tc4", true, "ExitCode1", 350, "{\"cmd\":\"dotnet test\"}",
+                    "/home/dev/repo/src/Auth/AuthController.cs(77,3): error CS0246: The type or namespace name 'ITokenValidator' could not be found",
+                    4100, TelemetryRepository.FormatUtc(t0.AddDays(1).AddSeconds(5))),
+                new(5, "sess-2", "mcp_github_search", "tc5", false, null, 250, "{}", "ok",
+                    4200, TelemetryRepository.FormatUtc(t0.AddDays(1).AddSeconds(8)))
+            ]);
+
+        // Session 3: Overprovisioned high-tier model (R4) + low cache
+        var s3 = new SessionAnalysisData(
+            "sess-3", "vscode-chat", TelemetryRepository.FormatUtc(t0.AddDays(1).AddHours(2)), TelemetryRepository.FormatUtc(t0.AddDays(1).AddHours(2).AddMinutes(1)),
+            [new(3, "t3", "c3", "claude-opus-4", 5000, TelemetryRepository.FormatUtc(t0.AddDays(1).AddHours(2)), 250, 15_000, 150, 1_500, 0, "typo", "fixed")],
+            []);
+
+        // Session 4: Healthy session
+        var s4 = new SessionAnalysisData(
+            "sess-4", "vscode-chat", TelemetryRepository.FormatUtc(t0.AddDays(2)), TelemetryRepository.FormatUtc(t0.AddDays(2).AddMinutes(1)),
+            [new(4, "t4", "c4", "gpt-4.1-mini", 6000, TelemetryRepository.FormatUtc(t0.AddDays(2)), 180, 4_000, 250, 3_600, 0, "explain", "explained")],
+            []);
+
+        var report = analyzer.AnalyzeSessions([s1, s2, s3, s4], t0.AddHours(-1), t0.AddDays(3));
+
+        Assert.Equal(1, report.Selection.SelectedSessions);
+        Assert.NotNull(report.CrossSession);
+        var cs = report.CrossSession!;
+
+        Assert.Equal(2, cs.HealthySessions);
+        Assert.Equal(2, cs.FlaggedSessions);
+        Assert.Equal(50.0, cs.FlaggedSessionRatioPct);
+        Assert.Equal(1, cs.OverprovisionedHighTierSessions);
+        Assert.Equal(15_000, cs.OverprovisionedHighTierInputTokens);
+        Assert.Equal(1, cs.LowCacheSessions);
+
+        // Both Windows and Linux CS0246 errors across sess-1 (2x) and sess-2 (1x) cluster into ONE recurring cluster!
+        var cs0246 = Assert.Single(cs.RecurringToolErrors);
+        Assert.Equal("run_in_terminal", cs0246.ToolName);
+        Assert.Contains("CS0246", cs0246.ErrorSignature);
+        Assert.Contains("<path>", cs0246.ErrorSignature);
+        Assert.Equal(3, cs0246.OccurrenceCount);
+        Assert.Equal(2, cs0246.AffectedSessionCount);
+        Assert.Equal(50.0, cs0246.AffectedSessionRatioPct);
+        Assert.Equal(1, cs0246.ConsecutiveRetrySessionCount);
+
+        // Enriched TopFailedTools
+        var failedTool = Assert.Single(report.TopFailedTools);
+        Assert.Equal(2, failedTool.AffectedSessionCount);
+        Assert.Equal(1, failedTool.ConsecutiveRetrySessionCount);
+
+        // Tool categories: MCP (1), Skill (1), Built-in (3)
+        Assert.Equal(1, cs.ToolCategories.Single(c => c.Category == ToolClassifier.CategoryMcp).TotalCalls);
+        Assert.Equal(1, cs.ToolCategories.Single(c => c.Category == ToolClassifier.CategorySkill).TotalCalls);
+        Assert.Equal(3, cs.ToolCategories.Single(c => c.Category == ToolClassifier.CategoryBuiltIn).TotalCalls);
+
+        // Daily trend spans 3 days
+        Assert.Equal(3, cs.DailyTrend.Count);
+
+        // Summary Markdown includes cross-session and recurring error tables
+        var md = WeeklySummaryMarkdownRenderer.Render(report);
+        Assert.Contains("### 複数セッション横断の再発ツールエラー上位", md);
+        Assert.Contains("## 4. 横断分析サマリー（全セッション対象）", md);
+        Assert.Contains("CS0246", md);
+    }
+
+    [Fact]
+    public void Analyzer_ExtractsObservedAssetSignals_WithoutSystemPromptFalsePositives_AndWithoutHistoryDoubleCount()
+    {
+        var t0 = new DateTimeOffset(2026, 12, 2, 10, 0, 0, TimeSpan.Zero);
+        var analyzer = new SessionAnalyzer(new TelemetryRepository(_dbPath), new AnalysisOptions());
+
+        // Turn 1 and Turn 2 both include a system prompt listing "dead-skill",
+        // AND Turn 2 repeats Turn 1's user message "/review check dev@example.com with @reviewer" in cumulative history!
+        var turn1Input = """
+            [
+              {"role": "system", "content": "Available skills: dead-skill, active-skill. Read .github/skills/dead-skill/SKILL.md when needed."},
+              {"role": "user", "content": "/review please check email dev@example.com and ask @reviewer"}
+            ]
+            """;
+        var turn2Input = """
+            [
+              {"role": "system", "content": "Available skills: dead-skill, active-skill. Read .github/skills/dead-skill/SKILL.md when needed."},
+              {"role": "user", "content": "/review please check email dev@example.com and ask @reviewer"},
+              {"role": "assistant", "content": "Reviewing..."},
+              {"role": "user", "content": "Also check #file:.github/instructions/csharp.instructions.md"}
+            ]
+            """;
+
+        var session = new SessionAnalysisData(
+            "sess-signals", "vscode-chat", TelemetryRepository.FormatUtc(t0), TelemetryRepository.FormatUtc(t0.AddMinutes(2)),
+            [
+                new(1, "tr", "sp1", "claude-sonnet-4", 1000, TelemetryRepository.FormatUtc(t0), 100, 4_000, 100, 3_000, 0, turn1Input, "ok"),
+                new(2, "tr", "sp2", "claude-sonnet-4", 2000, TelemetryRepository.FormatUtc(t0.AddSeconds(20)), 100, 4_500, 100, 3_500, 0, turn2Input, "done")
+            ],
+            [
+                new(1, "sess-signals", "use_skill", "tc1", false, null, 50, "{\"skill\":\"active-skill\"}", "loaded", 1500, TelemetryRepository.FormatUtc(t0.AddSeconds(5)),
+                    AttributesJson: "{\"gen_ai.tool.type\":\"skill\"}"),
+                new(2, "sess-signals", "read_file", "tc2", false, null, 40, "{\"path\":\"C:\\\\work\\\\repo\\\\.github\\\\skills\\\\build-fix\\\\SKILL.md\"}", "# Build Fix", 1600, TelemetryRepository.FormatUtc(t0.AddSeconds(8)))
+            ]);
+
+        var report = analyzer.AnalyzeSessions([session], t0.AddMinutes(-5), t0.AddHours(1));
+        var signals = report.CrossSession!.ObservedAssetSignals;
+
+        // System-prompt-only "dead-skill" MUST NOT appear!
+        Assert.DoesNotContain(signals, s => s.Identifier.Contains("dead-skill", StringComparison.OrdinalIgnoreCase));
+
+        // Active skill via tool args
+        Assert.Contains(signals, s => s.SignalKind == "skill_tool" && s.Identifier == "active-skill" && s.InvocationCount == 1);
+
+        // Windows path normalized to repo-relative .github/skills/build-fix/SKILL.md
+        Assert.Contains(signals, s => s.SignalKind == "file_read" && s.Identifier == ".github/skills/build-fix/SKILL.md");
+
+        // Slash command deduplicated across cumulative conversation turns (count == 1, not 2!)
+        var reviewSig = Assert.Single(signals, s => s.SignalKind == "slash_command" && s.Identifier == "/review");
+        Assert.Equal(1, reviewSig.InvocationCount);
+
+        // @reviewer detected, while email dev@example.com MUST NOT produce @example
+        Assert.Contains(signals, s => s.SignalKind == "agent_mention" && s.Identifier == "@reviewer");
+        Assert.DoesNotContain(signals, s => s.SignalKind == "agent_mention" && s.Identifier.Contains("example", StringComparison.OrdinalIgnoreCase));
+
+        // Explicit path mention in Turn 2 user message
+        Assert.Contains(signals, s => s.SignalKind == "path_mention" && s.Identifier == ".github/instructions/csharp.instructions.md");
+    }
+
+    [Fact]
+    public void BaselineComparator_DetectsKpiDeltas_PersistentWorsenedAndResolvedErrors_AndHandlesZeroBaseline()
+    {
+        var tBase = new DateTimeOffset(2026, 11, 24, 0, 0, 0, TimeSpan.Zero);
+        var tCur = new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.Zero);
+        var analyzer = new SessionAnalyzer(new TelemetryRepository(_dbPath), new AnalysisOptions());
+
+        // Baseline: 2 sessions, CS0246 (1x), CRLF (2x), ENOENT (2x), cache 40%
+        var baseSessions = new List<SessionAnalysisData>
+        {
+            new("b1", "vscode-chat", TelemetryRepository.FormatUtc(tBase), TelemetryRepository.FormatUtc(tBase.AddMinutes(2)),
+                [new(1, "tb1", "sb1", "claude-sonnet-4", 1000, TelemetryRepository.FormatUtc(tBase), 400, 20_000, 400, 8_000, 0, "m1", "r1")],
+                [
+                    new(1, "b1", "run_in_terminal", "c1", true, "ExitCode1", 100, "dotnet build", "error CS0246: Missing type", 1000, TelemetryRepository.FormatUtc(tBase.AddSeconds(1))),
+                    new(2, "b1", "apply_patch", "c2", true, "PatchErr", 100, "patch", "CRLF mismatch at line 10", 2000, TelemetryRepository.FormatUtc(tBase.AddSeconds(2))),
+                    new(3, "b1", "apply_patch", "c3", true, "PatchErr", 100, "patch", "CRLF mismatch at line 20", 3000, TelemetryRepository.FormatUtc(tBase.AddSeconds(3)))
+                ]),
+            new("b2", "vscode-chat", TelemetryRepository.FormatUtc(tBase.AddHours(1)), TelemetryRepository.FormatUtc(tBase.AddHours(1).AddMinutes(1)),
+                [new(2, "tb2", "sb2", "claude-sonnet-4", 4000, TelemetryRepository.FormatUtc(tBase.AddHours(1)), 400, 10_000, 200, 4_000, 0, "m2", "r2")],
+                [
+                    new(4, "b2", "read_file", "c4", true, "ENOENT", 50, "a.json", "ENOENT: no such file", 4000, TelemetryRepository.FormatUtc(tBase.AddHours(1).AddSeconds(1))),
+                    new(5, "b2", "read_file", "c5", true, "ENOENT", 50, "b.json", "ENOENT: no such file", 5000, TelemetryRepository.FormatUtc(tBase.AddHours(1).AddSeconds(2)))
+                ])
+        };
+
+        // Current: 2 sessions, CS0246 worsened (3x across 2 sessions), CRLF persisted (2x), ENOENT resolved (0x), TS2307 new (1x), cache 70%
+        var curSessions = new List<SessionAnalysisData>
+        {
+            new("c1", "vscode-chat", TelemetryRepository.FormatUtc(tCur), TelemetryRepository.FormatUtc(tCur.AddMinutes(2)),
+                [new(10, "tc1", "sc1", "claude-sonnet-4", 1000, TelemetryRepository.FormatUtc(tCur), 300, 20_000, 400, 14_000, 0, "m1", "r1")],
+                [
+                    new(10, "c1", "run_in_terminal", "x1", true, "ExitCode1", 100, "dotnet build", "error CS0246: Missing type", 1000, TelemetryRepository.FormatUtc(tCur.AddSeconds(1))),
+                    new(11, "c1", "run_in_terminal", "x2", true, "ExitCode1", 100, "dotnet build", "error CS0246: Missing type", 2000, TelemetryRepository.FormatUtc(tCur.AddSeconds(2))),
+                    new(12, "c1", "apply_patch", "x3", true, "PatchErr", 100, "patch", "CRLF mismatch at line 50", 3000, TelemetryRepository.FormatUtc(tCur.AddSeconds(3))),
+                    new(13, "c1", "apply_patch", "x4", true, "PatchErr", 100, "patch", "CRLF mismatch at line 60", 4000, TelemetryRepository.FormatUtc(tCur.AddSeconds(4)))
+                ]),
+            new("c2", "vscode-chat", TelemetryRepository.FormatUtc(tCur.AddHours(1)), TelemetryRepository.FormatUtc(tCur.AddHours(1).AddMinutes(1)),
+                [new(11, "tc2", "sc2", "claude-sonnet-4", 5000, TelemetryRepository.FormatUtc(tCur.AddHours(1)), 300, 10_000, 200, 7_000, 0, "m2", "r2")],
+                [
+                    new(14, "c2", "run_in_terminal", "x5", true, "ExitCode1", 100, "dotnet build", "error CS0246: Missing type", 5000, TelemetryRepository.FormatUtc(tCur.AddHours(1).AddSeconds(1))),
+                    new(15, "c2", "run_in_terminal", "x6", true, "ExitCode1", 100, "tsc", "error TS2307: Cannot find module", 6000, TelemetryRepository.FormatUtc(tCur.AddHours(1).AddSeconds(2)))
+                ])
+        };
+
+        var baseReport = analyzer.AnalyzeSessions(baseSessions, tBase, tBase.AddDays(7));
+        var curReport = analyzer.AnalyzeSessions(curSessions, tCur, tCur.AddDays(7));
+        var cmp = BaselineComparator.Compare(curReport, baseReport, "prev.json");
+
+        Assert.Equal(30.0, cmp.Overall.WeightedCacheHitRateDeltaPt); // 70% - 40%
+        Assert.Equal("worsened", cmp.RecurringToolErrors[0].Status); // worsened sorted first!
+        Assert.Contains("CS0246", cmp.RecurringToolErrors[0].ErrorSignature);
+        Assert.Contains(cmp.RecurringToolErrors, e => e.Status == "persistent" && e.ToolName == "apply_patch");
+        Assert.Contains(cmp.RecurringToolErrors, e => e.Status == "resolved" && e.ToolName == "read_file");
+        Assert.Contains(cmp.RecurringToolErrors, e => e.Status == "new" && e.ErrorSignature.Contains("TS2307"));
+
+        // Summary Markdown renders baseline section
+        var mdWithBaseline = WeeklySummaryMarkdownRenderer.Render(curReport with { BaselineComparison = cmp });
+        Assert.Contains("### ベースライン比較（前回比）", mdWithBaseline);
+        Assert.Contains("前回から継続・悪化しているツールエラー", mdWithBaseline);
+        Assert.Contains("前回から解消されたツールエラー", mdWithBaseline);
+
+        // Zero-session baseline must not divide by zero
+        var emptyBase = analyzer.AnalyzeSessions([], tBase.AddDays(-7), tBase);
+        var zeroCmp = BaselineComparator.Compare(curReport, emptyBase, "empty");
+        Assert.Null(zeroCmp.Overall.SessionsDeltaPct);
+        Assert.Null(zeroCmp.Overall.InputTokensDeltaPct);
+    }
 }

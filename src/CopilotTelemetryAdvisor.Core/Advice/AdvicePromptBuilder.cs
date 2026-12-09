@@ -13,7 +13,8 @@ public sealed record BuiltAdvicePrompt(
     int EstimatedTokens,
     int IncludedSessionsCount,
     int IncludedAssetsCount,
-    bool WasTruncated);
+    bool WasTruncated,
+    string StageName = "SingleStage");
 
 public sealed class AdvicePromptBuilder
 {
@@ -24,16 +25,198 @@ public sealed class AdvicePromptBuilder
         _options = options ?? new AdviceOptions();
     }
 
-    public BuiltAdvicePrompt Build(AnalysisReport report, IReadOnlyList<CopilotAssetFile> assets)
+    public BuiltAdvicePrompt Build(AnalysisReport report, IReadOnlyList<CopilotAssetFile> assets) =>
+        BuildSingleStage(report, assets, assetDiagnostics: null, baselineComparison: report.BaselineComparison);
+
+    public BuiltAdvicePrompt BuildSingleStage(
+        AnalysisReport report,
+        IReadOnlyList<CopilotAssetFile> assets,
+        AssetDiagnosticsReport? assetDiagnostics = null,
+        BaselineComparison? baselineComparison = null)
     {
+        ArgumentNullException.ThrowIfNull(report);
+        ArgumentNullException.ThrowIfNull(assets);
+
         var inv = CultureInfo.InvariantCulture;
-        var systemPrompt = BuildSystemPrompt(assets.Count > 0);
+        var diag = assetDiagnostics ?? CopilotAssetAnalyzer.Analyze(assets, report, _options.AssetAudit);
+        var baseline = baselineComparison ?? report.BaselineComparison;
+
+        var systemPrompt = BuildSingleStageSystemPrompt(assets.Count > 0, baseline is not null, diag);
+        int maxTotalUserChars = ComputeMaxUserChars(systemPrompt.Length);
         var sb = new StringBuilder();
         bool truncated = false;
 
-        int maxTotalUserChars = Math.Max(2000, _options.MaxPromptChars - systemPrompt.Length);
+        // Reserve guaranteed space for Section 2 (assets) and Section 3 (inefficient sessions)
+        int sessionReserve = report.InefficientSessions.Count > 0
+            ? Math.Min(Math.Max(900, (int)(maxTotalUserChars * 0.28)), Math.Max(600, maxTotalUserChars / 2))
+            : 250;
+        int summaryMaxLen = Math.Max(1200, (int)(maxTotalUserChars * 0.42));
 
-        // 1. Compact Telemetry KPI & Model Summary
+        // 1. Telemetry Summary + Cross-Session + Baseline
+        AppendCoreTelemetrySummary(sb, report, inv);
+        if (report.CrossSession is { } cs)
+        {
+            AppendCrossSessionSummary(sb, cs, inv, compact: sb.Length > summaryMaxLen * 0.65, maxRecurring: 8, includeSamples: sb.Length < summaryMaxLen * 0.55);
+        }
+        if (baseline is not null)
+        {
+            AppendBaselineComparisonSummary(sb, baseline, inv, compact: sb.Length > summaryMaxLen);
+        }
+
+        // 2. Existing Repository Assets + Deterministic Diagnostics
+        sb.AppendLine("# 2. 現行の copilot-instructions.md / SKILL.md 資産");
+        int includedAssets = 0;
+        if (assets.Count == 0)
+        {
+            sb.AppendLine("現行リポジトリには `.github/copilot-instructions.md` および `SKILL.md` はまだ存在しません。");
+            sb.AppendLine("改善差分ではなく、このテレメトリ傾向を踏まえた **初回導入用の具体テンプレート** を提案してください。");
+            sb.AppendLine();
+        }
+        else
+        {
+            AppendAssetInventoryAndDiagnostics(sb, assets, diag, inv, maxCharsBudget: Math.Max(400, (maxTotalUserChars - sb.Length - sessionReserve) / 3));
+
+            int remainingForAssetBodies = Math.Max(0, maxTotalUserChars - sb.Length - sessionReserve);
+            int configuredAssetBudget = Math.Max(500, _options.MaxInstructionsTotalChars);
+            int effectiveAssetBudget = Math.Min(configuredAssetBudget, Math.Max(0, remainingForAssetBodies));
+            int maxPerFile = Math.Max(200, _options.MaxInstructionCharsPerFile);
+
+            includedAssets = AppendAssetFileExcerpts(sb, assets, effectiveAssetBudget, maxPerFile, ref truncated);
+        }
+
+        // 3. Extracted Inefficient Sessions
+        int includedSessions = AppendInefficientSessionsSection(sb, report, maxTotalUserChars, ref truncated);
+
+        return FinalizePrompt(systemPrompt, sb, maxTotalUserChars, includedSessions, includedAssets, ref truncated, "SingleStage");
+    }
+
+    public BuiltAdvicePrompt BuildStage1AssetAudit(
+        AnalysisReport report,
+        IReadOnlyList<CopilotAssetFile> assets,
+        AssetDiagnosticsReport? assetDiagnostics = null,
+        BaselineComparison? baselineComparison = null)
+    {
+        ArgumentNullException.ThrowIfNull(report);
+        ArgumentNullException.ThrowIfNull(assets);
+
+        var inv = CultureInfo.InvariantCulture;
+        var diag = assetDiagnostics ?? CopilotAssetAnalyzer.Analyze(assets, report, _options.AssetAudit);
+        var baseline = baselineComparison ?? report.BaselineComparison;
+
+        var systemPrompt = BuildStage1SystemPrompt(assets.Count > 0, baseline is not null);
+        int maxTotalUserChars = ComputeMaxUserChars(systemPrompt.Length);
+        var sb = new StringBuilder();
+        bool truncated = false;
+
+        // 1. Compact Telemetry Context (just enough to judge whether existing assets are working or dead)
+        AppendCompactTelemetryForStage1(sb, report, baseline, inv);
+
+        // 2. Full Asset Diagnostics & Generous Asset File Excerpts (primary focus of Stage 1)
+        sb.AppendLine("# 2. 現行の copilot-instructions.md / SKILL.md 資産 ＆ 静的診断（Stage 1 棚卸し対象）");
+        int includedAssets = 0;
+        if (assets.Count == 0)
+        {
+            sb.AppendLine("現行リポジトリには `.github/copilot-instructions.md` および `SKILL.md` はまだ存在しません。");
+            sb.AppendLine("初回導入用の責務分離アーキテクチャ設計（`copilot-instructions.md` / `*.instructions.md` / `SKILL.md` / `*.prompt.md` の役割分担と上限基準）を提示してください。");
+            sb.AppendLine();
+        }
+        else
+        {
+            int diagBudget = Math.Max(800, (maxTotalUserChars - sb.Length) / 4);
+            AppendAssetInventoryAndDiagnostics(sb, assets, diag, inv, maxCharsBudget: diagBudget, detailed: true);
+
+            // Stage 1 devotes almost all remaining prompt budget to reading existing assets deeply
+            int remainingForAssets = Math.Max(0, maxTotalUserChars - sb.Length - 120);
+            int stage1MaxPerFile = Math.Max(_options.MaxInstructionCharsPerFile, 8_000);
+            includedAssets = AppendAssetFileExcerpts(sb, assets, remainingForAssets, stage1MaxPerFile, ref truncated);
+        }
+
+        return FinalizePrompt(systemPrompt, sb, maxTotalUserChars, includedSessions: 0, includedAssets, ref truncated, "Stage1_AssetAudit");
+    }
+
+    public BuiltAdvicePrompt BuildStage2IssueRemediation(
+        AnalysisReport report,
+        IReadOnlyList<CopilotAssetFile> assets,
+        string stage1AssetAuditMarkdown,
+        AssetDiagnosticsReport? assetDiagnostics = null,
+        BaselineComparison? baselineComparison = null)
+    {
+        ArgumentNullException.ThrowIfNull(report);
+        ArgumentNullException.ThrowIfNull(assets);
+
+        var inv = CultureInfo.InvariantCulture;
+        var diag = assetDiagnostics ?? CopilotAssetAnalyzer.Analyze(assets, report, _options.AssetAudit);
+        var baseline = baselineComparison ?? report.BaselineComparison;
+
+        var systemPrompt = BuildStage2SystemPrompt(assets.Count > 0, baseline is not null);
+        int maxTotalUserChars = ComputeMaxUserChars(systemPrompt.Length);
+        var sb = new StringBuilder();
+        bool truncated = false;
+
+        // 1. Full Telemetry + Cross-Session + Baseline (primary focus of Stage 2)
+        AppendCoreTelemetrySummary(sb, report, inv);
+        if (report.CrossSession is { } cs)
+        {
+            AppendCrossSessionSummary(sb, cs, inv, compact: false, maxRecurring: 12, includeSamples: true);
+        }
+        if (baseline is not null)
+        {
+            AppendBaselineComparisonSummary(sb, baseline, inv, compact: false);
+        }
+
+        // 2. Stage 1 Asset Audit Output + Compact Asset Map (no raw file bodies to preserve session budget!)
+        sb.AppendLine("# 2. Stage 1（既存資産整理）の結果サマリー ＆ 資産一覧");
+        if (assets.Count == 0)
+        {
+            sb.AppendLine("- 既存指示書 / Skill ファイル: 0 件（初回導入モード）");
+        }
+        else
+        {
+            sb.AppendLine(string.Create(inv,
+                $"- 既存資産: {diag.TotalAssetCount} 件（常時注入 {diag.AlwaysLoadedAssetCount} 件 / {diag.AlwaysLoadedTotalChars:N0} 文字, 肥大警告 {diag.BloatFindings.Count} 件, 重複候補 {diag.OverlapFindings.Count} 件, 死蔵候補 {diag.DormantAssets.Count} 件）"));
+            foreach (var a in diag.Assets.Take(25))
+            {
+                var warnSuffix = a.Warnings.Count > 0 ? $" [{string.Join(", ", a.Warnings)}]" : string.Empty;
+                sb.AppendLine(string.Create(inv, $"- `{a.RelativePath}` ({a.Kind}, status={a.UsageStatus}, obs={a.ObservedInvocations}){warnSuffix}"));
+            }
+        }
+        sb.AppendLine();
+
+        int sessionReserve = report.InefficientSessions.Count > 0
+            ? Math.Max(1500, (int)((maxTotalUserChars - sb.Length) * 0.55))
+            : 300;
+        int stage1Budget = Math.Min(
+            Math.Max(800, _options.MaxStage1SummaryChars),
+            Math.Max(600, maxTotalUserChars - sb.Length - sessionReserve));
+
+        var safeStage1 = _options.RedactPromptSecrets
+            ? SecretRedactor.RedactNonNull(stage1AssetAuditMarkdown ?? string.Empty)
+            : (stage1AssetAuditMarkdown ?? string.Empty);
+        var stage1Excerpt = BuildMarkdownBudgetExcerpt(safeStage1.Trim(), stage1Budget, out var stage1WasTruncated);
+        if (stage1WasTruncated) truncated = true;
+
+        var stage1Fence = TextSafety.ComputeMarkdownFence(stage1Excerpt, minBackticks: 3);
+        sb.AppendLine("## Stage 1 出力（資産整理・責務配置方針）");
+        sb.Append(stage1Fence).AppendLine("markdown");
+        sb.AppendLine(stage1Excerpt);
+        sb.AppendLine(stage1Fence);
+        sb.AppendLine();
+
+        // 3. Extracted Inefficient Sessions (generous budget)
+        int includedSessions = AppendInefficientSessionsSection(sb, report, maxTotalUserChars, ref truncated);
+
+        return FinalizePrompt(systemPrompt, sb, maxTotalUserChars, includedSessions, includedAssets: assets.Count, ref truncated, "Stage2_IssueRemediation");
+    }
+
+    private int ComputeMaxUserChars(int systemPromptLength)
+    {
+        if (_options.MaxPromptChars <= systemPromptLength + 500)
+            return Math.Max(500, _options.MaxPromptChars - systemPromptLength);
+        return _options.MaxPromptChars - systemPromptLength;
+    }
+
+    private static void AppendCoreTelemetrySummary(StringBuilder sb, AnalysisReport report, CultureInfo inv)
+    {
         var o = report.Overall;
         sb.AppendLine("# 1. テレメトリ分析サマリー");
         sb.AppendLine($"- 期間 (UTC): {report.FromUtc} .. {report.ToUtc}");
@@ -104,72 +287,311 @@ public sealed class AdvicePromptBuilder
         {
             foreach (var t in report.TopFailedTools.Take(10))
             {
-                sb.AppendLine(string.Create(inv, $"- `{t.ToolName}`: errors={t.ErrorCount}/{t.TotalCalls} ({t.ErrorRatePct:F1}%)"));
+                var sessNote = t.AffectedSessionCount > 0
+                    ? string.Create(inv, $", sessions={t.AffectedSessionCount}, retry_sessions={t.ConsecutiveRetrySessionCount}, cat={t.Category}")
+                    : string.Empty;
+                sb.AppendLine(string.Create(inv, $"- `{t.ToolName}`: errors={t.ErrorCount}/{t.TotalCalls} ({t.ErrorRatePct:F1}%){sessNote}"));
             }
         }
         sb.AppendLine();
+    }
 
-        // 2. Existing Repository Instructions & Skills (budgeted against both MaxInstructionsTotalChars and MaxPromptChars)
-        sb.AppendLine("# 2. 現行の copilot-instructions.md / SKILL.md 資産");
-        int includedAssets = 0;
-        if (assets.Count == 0)
+    private static void AppendCompactTelemetryForStage1(
+        StringBuilder sb,
+        AnalysisReport report,
+        BaselineComparison? baseline,
+        CultureInfo inv)
+    {
+        var o = report.Overall;
+        sb.AppendLine("# 1. テレメトリ要約（資産棚卸し判断用の根拠データ）");
+        sb.AppendLine($"- 期間 (UTC): {report.FromUtc} .. {report.ToUtc}");
+        sb.AppendLine(string.Create(inv,
+            $"- セッション: {o.TotalSessions} / chat={o.TotalChatTurns} / tools={o.TotalToolCalls} (err={o.TotalToolErrors}) / input={o.TotalInputTokens:N0} / cache={o.WeightedCacheHitRatePct:F2}%"));
+
+        if (report.CrossSession is { } cs)
         {
-            sb.AppendLine("現行リポジトリには `.github/copilot-instructions.md` および `SKILL.md` はまだ存在しません。");
-            sb.AppendLine("改善差分ではなく、このテレメトリ傾向を踏まえた **初回導入用の具体テンプレート** を提案してください。");
-            sb.AppendLine();
-        }
-        else
-        {
-            sb.AppendLine($"検出ファイル数: {assets.Count}");
-            foreach (var a in assets)
+            sb.AppendLine(string.Create(inv,
+                $"- 健全 {cs.HealthySessions} 件 (cache {cs.HealthyWeightedCacheHitRatePct:F1}%) vs 非効率 {cs.FlaggedSessions} 件 ({cs.FlaggedSessionRatioPct:F1}%, cache {cs.FlaggedWeightedCacheHitRatePct:F1}%)"));
+            var activeRules = cs.AnomalyPatterns.Where(p => p.SessionCount > 0).ToList();
+            if (activeRules.Count > 0)
             {
-                sb.AppendLine(string.Create(inv, $"- `{a.RelativePath}` ({a.Kind}, {a.FullLengthChars:N0} chars)"));
+                sb.AppendLine("- ルール別該当: " + string.Join(", ", activeRules.Select(r =>
+                    string.Create(inv, $"{r.RuleId}={r.SessionCount}件({r.SessionRatioPct:F0}%)"))));
             }
-            sb.AppendLine();
-
-            int remainingAfterSummary = Math.Max(0, maxTotalUserChars - sb.Length);
-            // Reserve space for Section 3 (inefficient sessions) so assets never starve session evidence
-            int promptAwareAssetCap = report.InefficientSessions.Count > 0
-                ? Math.Max(500, (int)(remainingAfterSummary * 0.55))
-                : Math.Max(500, remainingAfterSummary - 300);
-            int configuredAssetBudget = Math.Max(500, _options.MaxInstructionsTotalChars);
-            int effectiveAssetBudget = Math.Min(configuredAssetBudget, promptAwareAssetCap);
-            int maxPerFile = Math.Max(200, _options.MaxInstructionCharsPerFile);
-            int usedAssetChars = 0;
-
-            foreach (var asset in assets)
+            if (cs.RecurringToolErrors.Count > 0)
             {
-                int remaining = effectiveAssetBudget - usedAssetChars;
-                if (remaining < 200)
+                sb.AppendLine("- 主要再発ツールエラー上位:");
+                foreach (var r in cs.RecurringToolErrors.Take(6))
                 {
-                    truncated = true;
-                    sb.AppendLine($"_...以降 {assets.Count - includedAssets} 件の資産ファイルは文字数予算上限のため抜粋を省略しました。_");
-                    sb.AppendLine();
-                    break;
+                    sb.AppendLine(string.Create(inv,
+                        $"  - `{r.ToolName}`: {r.ErrorSignature} ({r.OccurrenceCount}回 / {r.AffectedSessionCount}セッション)"));
                 }
-
-                var headerLine = $"## FILE: `{asset.RelativePath}` ({asset.Kind})";
-                int maxForFile = Math.Min(maxPerFile, Math.Max(120, remaining - headerLine.Length - 24));
-                var safeContent = _options.RedactPromptSecrets
-                    ? SecretRedactor.RedactNonNull(asset.Content)
-                    : asset.Content;
-                var excerpt = BuildMarkdownBudgetExcerpt(safeContent, maxForFile, out var fileWasTruncated);
-                if (fileWasTruncated) truncated = true;
-
-                var fence = TextSafety.ComputeMarkdownFence(excerpt, minBackticks: 3);
-                int beforeLen = sb.Length;
-                sb.AppendLine(headerLine);
-                sb.Append(fence).AppendLine("markdown");
-                sb.AppendLine(excerpt);
-                sb.AppendLine(fence);
-                sb.AppendLine();
-
-                usedAssetChars += sb.Length - beforeLen;
-                includedAssets++;
             }
         }
 
-        // 3. Extracted Inefficient Sessions (fit strictly inside remaining MaxPromptChars budget)
+        if (baseline is not null && baseline.Overall.BaselineSessions > 0)
+        {
+            var d = baseline.Overall;
+            sb.AppendLine(string.Create(inv,
+                $"- 前回比 ({baseline.BaselineFromUtc}..{baseline.BaselineToUtc}): cache {FormatSigned(d.WeightedCacheHitRateDeltaPt, "F2")}pt, tool_err_rate {FormatSigned(d.ToolErrorRateDeltaPt, "F2")}pt, flagged_ratio {FormatSigned(d.FlaggedSessionRatioDeltaPt, "F2")}pt"));
+            var persistent = baseline.RecurringToolErrors.Where(e => e.Status is "worsened" or "persistent").Take(4).ToList();
+            if (persistent.Count > 0)
+            {
+                sb.AppendLine("- 前回から未解消・悪化エラー: " + string.Join("; ", persistent.Select(e =>
+                    string.Create(inv, $"`{e.ToolName}`({e.ErrorSignature}: {e.BaselineOccurrences}→{e.CurrentOccurrences})"))));
+            }
+        }
+        sb.AppendLine();
+    }
+
+    private static void AppendCrossSessionSummary(
+        StringBuilder sb,
+        CrossSessionSummary cs,
+        CultureInfo inv,
+        bool compact,
+        int maxRecurring,
+        bool includeSamples)
+    {
+        sb.AppendLine("## 横断集計サマリー（全セッション対象）");
+        sb.AppendLine(string.Create(inv,
+            $"- 健全 {cs.HealthySessions} 件 (avg_turns={cs.HealthyAvgTurns:F1}, cache={cs.HealthyWeightedCacheHitRatePct:F1}%) vs 非効率 {cs.FlaggedSessions} 件 ({cs.FlaggedSessionRatioPct:F1}%, avg_turns={cs.FlaggedAvgTurns:F1}, cache={cs.FlaggedWeightedCacheHitRatePct:F1}%)"));
+        sb.AppendLine(string.Create(inv,
+            $"- 分布: turns median={cs.MedianTurnsPerSession:F1}/p90={cs.P90TurnsPerSession}, input_tok median={cs.MedianInputTokensPerSession:N0}/p90={cs.P90InputTokensPerSession:N0}"));
+        if (cs.OverprovisionedHighTierSessions > 0 || cs.LowCacheSessions > 0)
+        {
+            sb.AppendLine(string.Create(inv,
+                $"- 高単価軽量過剰(R4): {cs.OverprovisionedHighTierSessions} セッション ({cs.OverprovisionedHighTierInputTokens:N0} input_tok) / 低キャッシュセッション: {cs.LowCacheSessions} 件 ({cs.LowCacheInputTokens:N0} input_tok)"));
+        }
+
+        if (cs.AnomalyPatterns.Any(p => p.SessionCount > 0))
+        {
+            sb.AppendLine("- ルール分布(全セッション): " + string.Join(" | ", cs.AnomalyPatterns.Select(p =>
+                string.Create(inv, $"{p.RuleId}={p.SessionCount}件({p.SessionRatioPct:F1}%, {p.TotalInputTokensInSessions:N0}tok)"))));
+        }
+
+        if (!compact && cs.ToolCategories.Any(c => c.TotalCalls > 0))
+        {
+            sb.AppendLine("- ツールカテゴリ: " + string.Join(" | ", cs.ToolCategories.Select(c =>
+                string.Create(inv, $"{c.Category}: {c.TotalCalls}回(err={c.ErrorCount}, {c.ErrorRatePct:F1}%)"))));
+        }
+
+        if (cs.RecurringToolErrors.Count > 0)
+        {
+            sb.AppendLine("### 再発ツールエラークラスタ（複数セッション横断・優先対策対象）");
+            int limit = compact ? Math.Min(5, maxRecurring) : maxRecurring;
+            foreach (var r in cs.RecurringToolErrors.Take(limit))
+            {
+                var sampleIds = r.SampleSessionIds.Count > 0 ? $" sessions=[{string.Join(",", r.SampleSessionIds.Take(3))}]" : string.Empty;
+                sb.AppendLine(string.Create(inv,
+                    $"- `{r.ToolName}` [{r.Category}]: `{r.ErrorSignature}` | occurrences={r.OccurrenceCount}, affected_sessions={r.AffectedSessionCount} ({r.AffectedSessionRatioPct:F1}%), retry_streak_sessions={r.ConsecutiveRetrySessionCount}{sampleIds}"));
+                if (includeSamples && (!string.IsNullOrWhiteSpace(r.SampleArgumentsExcerpt) || !string.IsNullOrWhiteSpace(r.SampleResultExcerpt)))
+                {
+                    sb.AppendLine($"  - sample_args={TextSafety.Truncate(r.SampleArgumentsExcerpt, 140) ?? "-"} | sample_result={TextSafety.Truncate(r.SampleResultExcerpt, 140) ?? "-"}");
+                }
+            }
+        }
+
+        if (!compact && cs.ObservedAssetSignals.Count > 0)
+        {
+            sb.AppendLine("- 観測された Skill/Prompt/Agent シグナル上位: " + string.Join(", ", cs.ObservedAssetSignals.Take(12).Select(s =>
+                string.Create(inv, $"{s.SignalKind}:`{s.Identifier}`({s.InvocationCount}回/{s.SessionCount}セッション)"))));
+        }
+
+        sb.AppendLine();
+    }
+
+    private static void AppendBaselineComparisonSummary(
+        StringBuilder sb,
+        BaselineComparison bc,
+        CultureInfo inv,
+        bool compact)
+    {
+        var d = bc.Overall;
+        sb.AppendLine("## ベースライン比較（前回比）");
+        sb.AppendLine($"- 比較元: `{bc.BaselineFromUtc}` .. `{bc.BaselineToUtc}` ({bc.BaselineSource})");
+        if (d.BaselineSessions == 0)
+        {
+            sb.AppendLine("- 注記: ベースライン期間のセッション数が 0 件のため、前回比の悪化/改善判定には使わず今期データのみで評価すること。");
+            sb.AppendLine();
+            return;
+        }
+        sb.AppendLine(string.Create(inv,
+            $"- KPI推移: sessions {d.BaselineSessions}→{d.CurrentSessions} ({FormatSignedInt(d.SessionsDelta)}), avg_turns {d.BaselineAvgTurnsPerSession:F1}→{d.CurrentAvgTurnsPerSession:F1} ({FormatSigned(d.AvgTurnsPerSessionDelta, "F1")}), input_tok {d.BaselineInputTokens:N0}→{d.CurrentInputTokens:N0}{FormatOptPct(d.InputTokensDeltaPct)}"));
+        sb.AppendLine(string.Create(inv,
+            $"- 品質推移: weighted_cache {d.BaselineWeightedCacheHitRatePct:F2}%→{d.CurrentWeightedCacheHitRatePct:F2}% ({FormatSigned(d.WeightedCacheHitRateDeltaPt, "F2")}pt), tool_err_rate {d.BaselineToolErrorRatePct:F2}%→{d.CurrentToolErrorRatePct:F2}% ({FormatSigned(d.ToolErrorRateDeltaPt, "F2")}pt), flagged_ratio {d.BaselineFlaggedSessionRatioPct:F2}%→{d.CurrentFlaggedSessionRatioPct:F2}% ({FormatSigned(d.FlaggedSessionRatioDeltaPt, "F2")}pt)"));
+
+        var persistentOrWorsened = bc.RecurringToolErrors
+            .Where(e => e.Status is "worsened" or "persistent")
+            .Take(compact ? 4 : 8)
+            .ToList();
+        if (persistentOrWorsened.Count > 0)
+        {
+            sb.AppendLine("- **前回から継続・悪化（何度言っても直っていないエラー）**:");
+            foreach (var e in persistentOrWorsened)
+            {
+                sb.AppendLine(string.Create(inv,
+                    $"  - [{e.Status.ToUpperInvariant()}] `{e.ToolName}` — `{e.ErrorSignature}` (前回 {e.BaselineOccurrences}回/{e.BaselineAffectedSessions}s → 今回 {e.CurrentOccurrences}回/{e.CurrentAffectedSessions}s)"));
+            }
+        }
+
+        if (!compact)
+        {
+            var resolved = bc.RecurringToolErrors.Where(e => e.Status == "resolved").Take(4).ToList();
+            if (resolved.Count > 0)
+            {
+                sb.AppendLine("- 前回から解消済み: " + string.Join(", ", resolved.Select(e =>
+                    string.Create(inv, $"`{e.ToolName}`({e.ErrorSignature}: {e.BaselineOccurrences}→0)"))));
+            }
+
+            var ruleShifts = bc.AnomalyPatterns.Where(a => a.Status is "regressed" or "new" or "improved" or "resolved").ToList();
+            if (ruleShifts.Count > 0)
+            {
+                sb.AppendLine("- ルール比率変化: " + string.Join(" | ", ruleShifts.Select(a =>
+                    string.Create(inv, $"{a.RuleId}: {a.BaselineRatioPct:F1}%→{a.CurrentRatioPct:F1}% [{a.Status}]"))));
+            }
+        }
+
+        sb.AppendLine();
+    }
+
+    private static void AppendAssetInventoryAndDiagnostics(
+        StringBuilder sb,
+        IReadOnlyList<CopilotAssetFile> assets,
+        AssetDiagnosticsReport diag,
+        CultureInfo inv,
+        int maxCharsBudget,
+        bool detailed = false)
+    {
+        var section = new StringBuilder();
+        section.AppendLine(string.Create(inv,
+            $"検出ファイル数: {assets.Count}（総計 {diag.TotalAssetChars:N0} 文字 / 推定約 {diag.EstimatedTotalAssetTokens:N0} tokens、うち常時注入 {diag.AlwaysLoadedAssetCount} 件・{diag.AlwaysLoadedTotalChars:N0} 文字・推定約 {diag.EstimatedAlwaysLoadedTokens:N0} tokens）"));
+
+        foreach (var item in diag.Assets)
+        {
+            var obsPart = item.DeliveryMode == "on_demand"
+                ? string.Create(inv, $", status={item.UsageStatus}, obs={item.ObservedInvocations}回/{item.ObservedSessions}s")
+                : $", mode={item.DeliveryMode}";
+            var applyToPart = !string.IsNullOrWhiteSpace(item.ApplyTo) ? $", applyTo=`{item.ApplyTo}`" : string.Empty;
+            var warnPart = item.Warnings.Count > 0 ? $" **[{string.Join(", ", item.Warnings)}]**" : string.Empty;
+            section.AppendLine(string.Create(inv,
+                $"- `{item.RelativePath}` ({item.Kind}, {item.FullLengthChars:N0} chars / {item.LineCount} lines{obsPart}{applyToPart}){warnPart}"));
+        }
+        section.AppendLine();
+
+        bool hasFindings = diag.BloatFindings.Count > 0 || diag.OverlapFindings.Count > 0 ||
+                           diag.DormantAssets.Count > 0 || diag.StructureWarnings.Count > 0;
+        if (hasFindings)
+        {
+            section.AppendLine("### 資産の静的診断サマリー（実測値）");
+
+            if (diag.BloatFindings.Count > 0)
+            {
+                section.AppendLine("- **肥大化警告**:");
+                foreach (var b in diag.BloatFindings.Take(detailed ? 10 : 5))
+                {
+                    section.AppendLine($"  - [{b.Severity.ToUpperInvariant()}] `{b.RelativePath}`: {b.Reason}");
+                }
+            }
+
+            if (diag.OverlapFindings.Count > 0)
+            {
+                section.AppendLine("- **重複・競合候補**:");
+                foreach (var o in diag.OverlapFindings.Take(detailed ? 12 : 6))
+                {
+                    section.AppendLine(string.Create(inv,
+                        $"  - [{o.OverlapKind}] `{o.FileA}` <-> `{o.FileB}` (sim={o.SimilarityScore:F2}): {o.EvidenceExcerpt}"));
+                }
+            }
+
+            if (diag.DormantAssets.Count > 0)
+            {
+                section.AppendLine(string.Create(inv, $"- **死蔵候補（オンデマンド資産・全 {diag.AnalyzedSessionsCount:N0} セッションで観測 0 回）**:"));
+                foreach (var d in diag.DormantAssets.Take(detailed ? 15 : 8))
+                {
+                    section.AppendLine($"  - `{d.RelativePath}` ({d.Kind}, name=`{d.DisplayName}`): {d.DormancyHint}");
+                }
+            }
+            else if (!diag.HasFullSessionTelemetrySignals && diag.Assets.Any(a => a.UsageStatus == "unverified"))
+            {
+                section.AppendLine("- 注記: 入力 JSON に全セッションの Skill/資産シグナルが含まれていない（旧形式 JSON または 0 セッション）ため、死蔵判定は未検証です。");
+            }
+
+            if (diag.ActiveOnDemandAssets.Count > 0)
+            {
+                section.AppendLine("- **稼働中のオンデマンド資産**: " + string.Join(", ", diag.ActiveOnDemandAssets.Take(10).Select(a =>
+                    string.Create(inv, $"`{a.RelativePath}`({a.ObservedInvocations}回/{a.ObservedSessions}s, err={a.ObservedErrors})"))));
+            }
+
+            if (diag.StructureWarnings.Count > 0)
+            {
+                section.AppendLine("- **構造・発火条件の不備警告**:");
+                foreach (var w in diag.StructureWarnings.Take(detailed ? 12 : 6))
+                {
+                    section.AppendLine($"  - [{w.WarningCode}] `{w.RelativePath}`: {w.Message}");
+                }
+            }
+
+            section.AppendLine();
+        }
+
+        var text = section.ToString();
+        if (text.Length > maxCharsBudget && maxCharsBudget >= 300)
+        {
+            text = TextSafety.TruncateWithinBudget(text, maxCharsBudget, "\n_...（静的診断の一部を予算上限により省略）_\n\n");
+        }
+        sb.Append(text);
+    }
+
+    private int AppendAssetFileExcerpts(
+        StringBuilder sb,
+        IReadOnlyList<CopilotAssetFile> assets,
+        int effectiveAssetBudget,
+        int maxPerFile,
+        ref bool truncated)
+    {
+        int includedAssets = 0;
+        int usedAssetChars = 0;
+
+        foreach (var asset in assets)
+        {
+            int remaining = effectiveAssetBudget - usedAssetChars;
+            if (remaining < 200)
+            {
+                truncated = true;
+                sb.AppendLine($"_...以降 {assets.Count - includedAssets} 件の資産ファイルは文字数予算上限のため抜粋を省略しました。_");
+                sb.AppendLine();
+                break;
+            }
+
+            var headerLine = $"## FILE: `{asset.RelativePath}` ({asset.Kind})";
+            int maxForFile = Math.Min(maxPerFile, Math.Max(120, remaining - headerLine.Length - 28));
+            var safeContent = _options.RedactPromptSecrets
+                ? SecretRedactor.RedactNonNull(asset.Content)
+                : asset.Content;
+            var excerpt = BuildMarkdownBudgetExcerpt(safeContent, maxForFile, out var fileWasTruncated);
+            if (fileWasTruncated) truncated = true;
+
+            var fence = TextSafety.ComputeMarkdownFence(excerpt, minBackticks: 3);
+            int beforeLen = sb.Length;
+            sb.AppendLine(headerLine);
+            sb.Append(fence).AppendLine("markdown");
+            sb.AppendLine(excerpt);
+            sb.AppendLine(fence);
+            sb.AppendLine();
+
+            usedAssetChars += sb.Length - beforeLen;
+            includedAssets++;
+        }
+
+        return includedAssets;
+    }
+
+    private int AppendInefficientSessionsSection(
+        StringBuilder sb,
+        AnalysisReport report,
+        int maxTotalUserChars,
+        ref bool truncated)
+    {
         sb.AppendLine("# 3. 抽出された非効率セッション詳細");
         int includedSessions = 0;
         const int omissionNoticeReserve = 96;
@@ -190,7 +612,6 @@ public sealed class AdvicePromptBuilder
                 var block = FormatSessionBlock(s);
                 if (sb.Length + block.Length > limitForBlock)
                 {
-                    // Try a compact version without turn text excerpts before giving up
                     var compactBlock = FormatSessionBlock(s, includeTurnText: false);
                     if (sb.Length + compactBlock.Length <= limitForBlock)
                     {
@@ -210,11 +631,29 @@ public sealed class AdvicePromptBuilder
             }
         }
 
+        return includedSessions;
+    }
+
+    private BuiltAdvicePrompt FinalizePrompt(
+        string systemPrompt,
+        StringBuilder userSb,
+        int maxTotalUserChars,
+        int includedSessions,
+        int includedAssets,
+        ref bool truncated,
+        string stageName)
+    {
         var userPrompt = _options.RedactPromptSecrets
-            ? SecretRedactor.RedactNonNull(sb.ToString())
-            : sb.ToString();
+            ? SecretRedactor.RedactNonNull(userSb.ToString())
+            : userSb.ToString();
+
+        if (userPrompt.Length > maxTotalUserChars && _options.MaxPromptChars > systemPrompt.Length + 200)
+        {
+            userPrompt = TextSafety.TruncateWithinBudget(userPrompt, maxTotalUserChars, "\n_...（予算上限により末尾を省略）_");
+            truncated = true;
+        }
+
         var totalChars = systemPrompt.Length + userPrompt.Length;
-        // Rough conservative token estimate for mixed Japanese + English (~2.5 chars/token)
         var estTokens = (int)Math.Ceiling(totalChars / 2.5);
 
         return new BuiltAdvicePrompt(
@@ -224,35 +663,112 @@ public sealed class AdvicePromptBuilder
             EstimatedTokens: estTokens,
             IncludedSessionsCount: includedSessions,
             IncludedAssetsCount: includedAssets,
-            WasTruncated: truncated);
+            WasTruncated: truncated,
+            StageName: stageName);
     }
 
-    private static string BuildSystemPrompt(bool hasExistingAssets)
+    private static string BuildSingleStageSystemPrompt(
+        bool hasExistingAssets,
+        bool hasBaseline,
+        AssetDiagnosticsReport diag)
     {
         var diffInstruction = hasExistingAssets
-            ? "既存ファイル（`.github/copilot-instructions.md` や `SKILL.md` 等）に対して、具体的な **追記・削除・分割の差分提案**（`diff` コードブロックまたは Before/After 形式）を提示してください。肥大化・重複ルールがあれば削減や分割も提案してください。"
+            ? "既存ファイル（`.github/copilot-instructions.md` や `SKILL.md` 等）に対して、具体的な **追記・削除・分割の差分提案**（`diff` コードブロックまたは Before/After 形式）を提示してください。肥大化・重複ルールがあれば削減・統合や `applyTo` 分割を提案し、死蔵候補 Skill については「維持 / 発火条件改善 / 統合 / 廃止候補」の棚卸し判定表を必ず出力してください。"
             : "現行リポジトリには `copilot-instructions.md` / `SKILL.md` が未整備のため、分析データから判明した課題を防ぐための **初回作成用 `.github/copilot-instructions.md` テンプレート** と主要 Skill 案を具体的に提示してください。";
+
+        var baselineInstruction = hasBaseline
+            ? "ベースライン比較で「前回から継続・悪化（未解消）」のエラーがある場合は最優先で原因（なぜ既存指示が効かなかったか）と構造的な再発防止策を示してください。"
+            : "複数セッション横断で繰り返されるツールエラークラスタを最優先で対策してください。";
+
+        var deadSkillHint = diag.DormantAssets.Count > 0
+            ? "死蔵候補（観測 0 回）の Skill / Prompt / Agent は `description` 不備・重複・運用周知不足の観点で原因を特定してください。"
+            : string.Empty;
 
         return $"""
             あなたはソフトウェア開発チームの GitHub Copilot 活用を最適化するプリンシパル・デベロッパー生産性エンジニアです。
-            提供される「GitHub Copilot 利用テレメトリのルールベース抽出結果」と「現行の指示書・Skill 資産」のみを根拠に、具体的かつ実務で即適用できる改善提案レポートを **日本語の Markdown** で作成してください。
+            提供される「GitHub Copilot テレメトリの横断集計・ルール抽出結果」と「現行の指示書・Skill 資産および静的診断結果」のみを根拠に、実務で即 PR に適用できる改善提案レポートを **日本語の Markdown** で作成してください。
 
             ## 厳守事項
-            - 入力に含まれない数値・ファイルパス・ツール名を捏造しないこと。根拠となるセッション ID やツール名・数値を明記すること。
-            - 抽象的な精神論は避け、チームがそのまま PR に取り込める具体的な記述・差分・ルール案に落とし込むこと。
+            - 入力に含まれない数値・ファイルパス・ツール名・セッション ID を捏造しないこと。必ず根拠数値を明記すること。
+            - 抽象的な精神論は避け、チームがそのまま PR に取り込める具体的な記述・差分・実行前チェック手順に落とし込むこと。
             - 機密情報やトークン（`[REDACTED]` 等）を推測・復元しようとしないこと。
+            - {baselineInstruction}
+            {(string.IsNullOrEmpty(deadSkillHint) ? string.Empty : "- " + deadSkillHint)}
 
             ## 必須出力セクション構成
             1. `## 1. エグゼクティブサマリー`
-               - 最も優先度が高いボトルネック Top 3（根拠メトリクス・セッション ID 付き）と期待改善効果。
+               - 最優先ボトルネック Top 3（根拠メトリクス・セッション ID・前回比付き）と期待改善効果。
             2. `## 2. copilot-instructions.md / SKILL.md 改善提案`
                - {diffInstruction}
-            3. `## 3. 新規 Skill / Prompt File 候補`
-               - ツール失敗連鎖・手戻りターンが多い作業パターンから、再利用価値の高い新規 `SKILL.md` または `.github/prompts/*.prompt.md` の候補（ファイル名案・起動条件・骨子）を 1〜3 件提案。
+            3. `## 3. 新規 Skill / Prompt File 候補 ＆ 再発ツールエラー根絶策`
+               - 何度言っても直らない再発ツールエラー・手戻り作業に対し、強制力のある検証手順と再利用価値の高い新規 `SKILL.md` / `.github/prompts/*.prompt.md` 候補（ファイル名・起動条件・骨子）を 1〜3 件提案。
             4. `## 4. モデル使い分け・キャッシュ効率化ガイドライン見直し`
-               - モデル別の実測値（高単価モデルの軽量タスク過剰使用、加重キャッシュヒット率の低いモデル／利用パターン）に基づき、タスク種別ごとの推奨モデル表とキャッシュ効率を高めるプロンプト運用ルールを提示。
+               - モデル別実測値・R4 過剰選択・キャッシュ率に基づき、タスク種別ごとの推奨モデル表とキャッシュ効率化ルールを提示。
             5. `## 5. 優先アクションチェックリスト`
                - 今週実施する P0 / P1 タスクを箇条書きチェックリスト形式で整理。
+            """;
+    }
+
+    private static string BuildStage1SystemPrompt(bool hasExistingAssets, bool hasBaseline)
+    {
+        var taskDesc = hasExistingAssets
+            ? "あなたは 2 段階分析の **Stage 1（既存資産の棚卸し・整理担当）** です。既存の `.github/copilot-instructions.md`・`AGENTS.md`・`*.instructions.md`・`**/SKILL.md`・`*.prompt.md`・`*.agent.md` の肥大化・重複・構造不備・死蔵 Skill を徹底的に診断し、具体的な削減・統合・分割リファクタリング案を **日本語の Markdown** で出力してください。"
+            : "あなたは 2 段階分析の **Stage 1（資産アーキテクチャ設計担当）** です。現行リポジトリには指示書・Skill が未整備のため、肥大化・重複・死蔵を防ぎながら運用できる初期ファイル構成と責務分担ポリシーを **日本語の Markdown** で設計してください。";
+
+        var baselineHint = hasBaseline
+            ? "- ベースライン比較で未解消の課題がある場合、既存指示書の構成上（長すぎ・埋没・曖昧）の要因も指摘すること。"
+            : string.Empty;
+
+        return $"""
+            {taskDesc}
+
+            ## 厳守事項
+            - 入力に含まれないファイルパス・数値・Skill 名を捏造しないこと。
+            - 常時注入資産（`copilot-instructions.md` / `AGENTS.md` / 広域 `applyTo`）の削減・条件付き分割を最優先すること。
+            - 機密情報（`[REDACTED]` 等）を推測・復元しないこと。
+            {baselineHint}
+
+            ## 必須出力セクション構成（Stage 1）
+            1. `## 1. 既存資産の健全性診断（肥大・常時注入コスト・重複構造）`
+               - 総文字数・常時注入コスト・重複ルール・構造不備（`description` 欠落・広域 `applyTo` 等）の要点。
+            2. `## 2. 死蔵 Skill・低活用資産の棚卸し判定`
+               - 対象資産ごとに `| ファイルパス | 種別 | 観測実績 | 判定(維持/発火改善/統合/廃止候補) | 理由・具体アクション |` の表を作成（未整備時は初期配置計画表）。
+            3. `## 3. 既存 copilot-instructions.md / SKILL.md の整理・統合・分割差分提案`
+               - 具体的な **追記・削除・分割の差分提案**（`diff` または Before/After 形式）を提示。
+            4. `## 4. 整理後のルール配置方針（Stage 2 引き継ぎサマリー）`
+               - 次の Stage 2（テレメトリ課題対策）がルール追記・新規 Skill 提案を行う際の配置先・文字数上限・重複禁止事項を簡潔に箇条書きでまとめること。
+            """;
+    }
+
+    private static string BuildStage2SystemPrompt(bool hasExistingAssets, bool hasBaseline)
+    {
+        var alignmentRule = hasExistingAssets
+            ? "Stage 1 で合意した「整理後のルール配置方針」に厳密に従い、`copilot-instructions.md` を再肥大化させず、既存 Skill と重複しない形で追記差分・新規候補を設計すること。"
+            : "Stage 1 で設計した初回導入アーキテクチャに沿って、テレメトリ課題を防ぐ具体的なルール本文と新規 Skill 骨子を提示すること。";
+
+        var baselineRule = hasBaseline
+            ? "ベースライン比較で「前回から継続・悪化（WORSENED / PERSISTENT）」しているツールエラーを最優先（P0）で根絶する策を提示すること。"
+            : "複数セッション横断で繰り返されるツールエラークラスタを最優先（P0）で対策すること。";
+
+        return $"""
+            あなたは 2 段階分析の **Stage 2（テレメトリ課題対策・モデル最適化担当）** です。
+            提供される「テレメトリ横断集計・ベースライン比較・非効率セッション詳細」および「Stage 1 の資産整理結果」を根拠に、再発ツールエラーの根絶・新規 Skill 候補・モデル/キャッシュ最適化案を **日本語の Markdown** で作成してください。
+
+            ## 厳守事項
+            - 入力に含まれない数値・ファイルパス・ツール名・セッション ID を捏造しないこと。根拠 ID・数値を必ず明記すること。
+            - {alignmentRule}
+            - {baselineRule}
+            - 機密情報（`[REDACTED]` 等）を推測・復元しないこと。
+
+            ## 必須出力セクション構成（Stage 2）
+            1. `## 5. 再発ツールエラー根絶・非効率セッション対策`
+               - 何度言っても直らないツールエラー・手戻りセッションの根本原因と、単なる注意書きに留まらない強制力のある手順化・実行前チェック・配置先ファイル別の具体差分（`diff` 形式）。
+            2. `## 6. 新規 Skill / Prompt File 候補`
+               - Stage 1 整理結果と重複しない再利用価値の高い新規 `SKILL.md` / `.github/prompts/*.prompt.md` 候補（ファイル名・起動条件・frontmatter 付き骨子）を 1〜3 件提案。
+            3. `## 7. モデル使い分け・キャッシュ効率化ガイドライン見直し`
+               - モデル別実測値・R4 高単価軽量利用・加重キャッシュヒット率・前回比に基づく推奨モデル表とプロンプト運用ルール。
+            4. `## 8. 統合優先アクションチェックリスト（P0 / P1）`
+               - Stage 1 の資産整理タスクと Stage 2 の課題対策タスクを優先度順に統合したチェックリスト。
             """;
     }
 
@@ -315,7 +831,6 @@ public sealed class AdvicePromptBuilder
             return TextSafety.TruncateWithinBudget(content, maxChars, "...");
         }
 
-        // Preserve head + Markdown headings outline from the remaining portion strictly within maxChars
         int availableForHeadAndOutline = maxChars - notice.Length - 6;
         int headChars = Math.Max(80, Math.Min(availableForHeadAndOutline, (int)(availableForHeadAndOutline * 0.78)));
         var head = TextSafety.SafeSlice(content, headChars);
@@ -348,4 +863,13 @@ public sealed class AdvicePromptBuilder
 
         return sb.ToString().TrimEnd();
     }
+
+    private static string FormatSignedInt(int v) =>
+        v > 0 ? $"+{v}" : v.ToString(CultureInfo.InvariantCulture);
+
+    private static string FormatSigned(double v, string fmt) =>
+        (v > 0 ? "+" : string.Empty) + v.ToString(fmt, CultureInfo.InvariantCulture);
+
+    private static string FormatOptPct(double? pct) =>
+        pct.HasValue ? $" ({(pct.Value > 0 ? "+" : string.Empty)}{pct.Value.ToString("F1", CultureInfo.InvariantCulture)}%)" : string.Empty;
 }

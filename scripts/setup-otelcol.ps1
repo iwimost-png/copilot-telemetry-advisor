@@ -34,6 +34,8 @@ param(
     [string]$ListenEndpoint = "",
     [string]$TlsCertFile = "",
     [string]$TlsKeyFile = "",
+    [ValidateSet("", "1.2", "1.3")]
+    [string]$TlsMinVersion = "",
     [string]$ServiceName = "CopilotOtelCollector",
     [switch]$RegisterService,
     [switch]$NoStart,
@@ -46,11 +48,21 @@ $ErrorActionPreference = "Stop"
 # Prevent Windows PowerShell 5.1 progress-bar bottleneck during large HTTP downloads
 $ProgressPreference = "SilentlyContinue"
 
-# Ensure TLS 1.2 on Windows PowerShell 5.1
+# Ensure TLS 1.2 and (where supported by OS/.NET) TLS 1.3 on Windows PowerShell 5.1
 try {
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 } catch {
     # Ignore on platforms where SecurityProtocol is managed by OS
+}
+try {
+    $tls13Flag = if ([Enum]::GetNames([Net.SecurityProtocolType]) -contains "Tls13") {
+        [Net.SecurityProtocolType]::Tls13
+    } else {
+        [Net.SecurityProtocolType]12288
+    }
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor $tls13Flag
+} catch {
+    # OS / .NET runtime does not support TLS 1.3; TLS 1.2 remains active
 }
 
 function Invoke-FastDownload {
@@ -231,9 +243,28 @@ $verOut = & $OtelExe --version 2>&1
 Write-Host "[Version] $verOut"
 
 # Step 2: Validate collector config with required environment variables set
+$isTlsMode = (-not [string]::IsNullOrWhiteSpace($TlsCertFile)) -or (-not [string]::IsNullOrWhiteSpace($ResolvedOverrideConfigPath))
+$effectiveTlsMinVersion = ""
+$ResolvedTlsCompatOverlayPath = ""
+if ($isTlsMode) {
+    $effectiveTlsMinVersion = if (-not [string]::IsNullOrWhiteSpace($TlsMinVersion)) { $TlsMinVersion } else { "1.3" }
+    if ($effectiveTlsMinVersion -eq "1.2") {
+        $compatCandidate = Join-Path (Join-Path $RepoRoot "otel-collector") "config.tls12-compat.yaml"
+        if (-not (Test-Path -LiteralPath $compatCandidate)) {
+            throw "TLS 1.2 compatibility overlay not found: $compatCandidate"
+        }
+        $ResolvedTlsCompatOverlayPath = (Resolve-Path -LiteralPath $compatCandidate).Path
+    }
+}
+
 Write-Host "[Validate] Validating config: $ResolvedConfigPath"
 if (-not [string]::IsNullOrWhiteSpace($ResolvedOverrideConfigPath)) {
     Write-Host "[Validate] Override config  : $ResolvedOverrideConfigPath"
+}
+if (-not [string]::IsNullOrWhiteSpace($ResolvedTlsCompatOverlayPath)) {
+    Write-Host "[Validate] TLS compat overlay: $ResolvedTlsCompatOverlayPath (TLS 1.2+ fallback enabled)"
+} elseif ($isTlsMode) {
+    Write-Host "[Validate] TLS policy       : TLS $effectiveTlsMinVersion enforced (max_version=1.3)"
 }
 Write-Host "[Validate] Target JSONL path: $OutputFile"
 
@@ -257,6 +288,10 @@ if (-not [string]::IsNullOrWhiteSpace($TlsKeyFile)) {
     $tempEnvMap["COPILOT_OTEL_TLS_KEY_FILE"] = $resolvedKey
     $serviceEnvEntries.Add("COPILOT_OTEL_TLS_KEY_FILE=$resolvedKey")
 }
+if (-not [string]::IsNullOrWhiteSpace($effectiveTlsMinVersion)) {
+    $tempEnvMap["COPILOT_OTEL_TLS_MIN_VERSION"] = $effectiveTlsMinVersion
+    $serviceEnvEntries.Add("COPILOT_OTEL_TLS_MIN_VERSION=$effectiveTlsMinVersion")
+}
 
 $prevEnvSnapshot = @{}
 try {
@@ -268,6 +303,9 @@ try {
     $validateArgs = @("validate", "--config=$ResolvedConfigPath")
     if (-not [string]::IsNullOrWhiteSpace($ResolvedOverrideConfigPath)) {
         $validateArgs += "--config=$ResolvedOverrideConfigPath"
+    }
+    if (-not [string]::IsNullOrWhiteSpace($ResolvedTlsCompatOverlayPath)) {
+        $validateArgs += "--config=$ResolvedTlsCompatOverlayPath"
     }
 
     & $OtelExe @validateArgs
@@ -315,6 +353,9 @@ if ($RegisterService) {
     $binPath = "`"$OtelExe`" --config=`"$ResolvedConfigPath`""
     if (-not [string]::IsNullOrWhiteSpace($ResolvedOverrideConfigPath)) {
         $binPath += " --config=`"$ResolvedOverrideConfigPath`""
+    }
+    if (-not [string]::IsNullOrWhiteSpace($ResolvedTlsCompatOverlayPath)) {
+        $binPath += " --config=`"$ResolvedTlsCompatOverlayPath`""
     }
     $displayEndpoint = if ([string]::IsNullOrWhiteSpace($ListenEndpoint)) { "127.0.0.1:4318" } else { $ListenEndpoint }
     Write-Host "[Service] Creating native Windows Service '$ServiceName'..."
@@ -383,7 +424,14 @@ if ($RegisterService) {
         Write-Host "  `$env:COPILOT_OTEL_LISTEN_ENDPOINT = '$ListenEndpoint'" -ForegroundColor Cyan
         Write-Host "  `$env:COPILOT_OTEL_TLS_CERT_FILE = '$($tempEnvMap['COPILOT_OTEL_TLS_CERT_FILE'])'" -ForegroundColor Cyan
         Write-Host "  `$env:COPILOT_OTEL_TLS_KEY_FILE = '$($tempEnvMap['COPILOT_OTEL_TLS_KEY_FILE'])'" -ForegroundColor Cyan
-        Write-Host "  & '$OtelExe' --config='$ResolvedConfigPath' --config='$ResolvedOverrideConfigPath'" -ForegroundColor Cyan
+        if (-not [string]::IsNullOrWhiteSpace($effectiveTlsMinVersion)) {
+            Write-Host "  `$env:COPILOT_OTEL_TLS_MIN_VERSION = '$effectiveTlsMinVersion'" -ForegroundColor Cyan
+        }
+        $fgCmd = "  & '$OtelExe' --config='$ResolvedConfigPath' --config='$ResolvedOverrideConfigPath'"
+        if (-not [string]::IsNullOrWhiteSpace($ResolvedTlsCompatOverlayPath)) {
+            $fgCmd += " --config='$ResolvedTlsCompatOverlayPath'"
+        }
+        Write-Host $fgCmd -ForegroundColor Cyan
     } else {
         Write-Host "  & '$OtelExe' --config='$ResolvedConfigPath'" -ForegroundColor Cyan
     }

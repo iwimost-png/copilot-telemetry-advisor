@@ -17,7 +17,7 @@
     .\scripts\test-otlp.ps1
 
 .EXAMPLE
-    .\scripts\test-otlp.ps1 -Endpoint "https://copilot-otel.corp.local:4318/v1/traces" -CaCertPath "C:\ProgramData\copilot-telemetry-advisor\certs\ca.crt"
+    .\scripts\test-otlp.ps1 -Endpoint "https://copilot-otel.corp.local:4318/v1/traces" -CaCertPath "C:\ProgramData\copilot-telemetry-advisor\certs\ca.crt" -RequireTls13
 
 .EXAMPLE
     .\scripts\test-otlp.ps1 -OutputPath "C:\ProgramData\copilot-telemetry-advisor\raw\traces.jsonl"
@@ -28,35 +28,46 @@ param(
     [string]$OutputPath = "",
     [string]$CaCertPath = "",
     [string]$ServiceName = "CopilotOtelCollector",
-    [int]$WaitSeconds = 8
+    [int]$WaitSeconds = 8,
+    [switch]$RequireTls13
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
-# Ensure TLS 1.2 (and 1.3 where supported) on Windows PowerShell 5.1
+# Ensure TLS 1.2 and (where supported by OS/.NET) TLS 1.3 on Windows PowerShell 5.1
 try {
-    $proto = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-    if ([Enum]::GetNames([Net.SecurityProtocolType]) -contains "Tls13") {
-        $proto = $proto -bor [Net.SecurityProtocolType]::Tls13
-    }
-    [Net.ServicePointManager]::SecurityProtocol = $proto
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 } catch {
     # Ignore on platforms where SecurityProtocol is managed by OS
 }
+try {
+    $tls13Flag = if ([Enum]::GetNames([Net.SecurityProtocolType]) -contains "Tls13") {
+        [Net.SecurityProtocolType]::Tls13
+    } else {
+        [Net.SecurityProtocolType]12288
+    }
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor $tls13Flag
+} catch {
+    # OS / .NET runtime does not support TLS 1.3; TLS 1.2 remains active
+}
 
-if (-not ("CopilotOtlpTestHttpClient" -as [type])) {
+if (-not ("CopilotOtlpTestHttpClientV2" -as [type])) {
     Add-Type -TypeDefinition @"
 using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Net.Http;
 using System.Net.Security;
+using System.Net.Sockets;
+using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.RegularExpressions;
 
-public static class CopilotOtlpTestHttpClient {
+public static class CopilotOtlpTestHttpClientV2 {
+    private const int Tls13ProtocolValue = 12288;
+
     private static List<X509Certificate2> LoadCertificates(string caCertPath) {
         var certs = new List<X509Certificate2>();
         if (!File.Exists(caCertPath)) {
@@ -81,57 +92,125 @@ public static class CopilotOtlpTestHttpClient {
         return certs;
     }
 
+    private static bool ValidateCertAgainstCustomCa(
+        X509Certificate cert,
+        SslPolicyErrors errs,
+        List<X509Certificate2> caCerts,
+        HashSet<string> allowedRoots) {
+
+        if (cert == null) return false;
+        if ((errs & (SslPolicyErrors.RemoteCertificateNotAvailable | SslPolicyErrors.RemoteCertificateNameMismatch)) != 0) {
+            return false;
+        }
+        if (errs == SslPolicyErrors.None) {
+            return true;
+        }
+        if (caCerts == null || caCerts.Count == 0) {
+            return false;
+        }
+
+        using (var customChain = new X509Chain())
+        using (var serverCert = new X509Certificate2(cert)) {
+            foreach (var ca in caCerts) {
+                customChain.ChainPolicy.ExtraStore.Add(ca);
+            }
+            customChain.ChainPolicy.VerificationFlags = X509VerificationFlags.AllowUnknownCertificateAuthority;
+            customChain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+
+            if (!customChain.Build(serverCert)) {
+                return false;
+            }
+
+            foreach (var st in customChain.ChainStatus) {
+                if ((st.Status & ~X509ChainStatusFlags.UntrustedRoot) != X509ChainStatusFlags.NoError) {
+                    return false;
+                }
+            }
+
+            if (customChain.ChainElements.Count == 0) {
+                return false;
+            }
+            var root = customChain.ChainElements[customChain.ChainElements.Count - 1].Certificate;
+            return !string.IsNullOrEmpty(root.Thumbprint) && allowedRoots.Contains(root.Thumbprint);
+        }
+    }
+
+    private static string FormatSslProtocol(SslProtocols protocol) {
+        int val = (int)protocol;
+        if (val == Tls13ProtocolValue) return "TLS 1.3";
+        if (protocol == SslProtocols.Tls12) return "TLS 1.2";
+        return protocol.ToString();
+    }
+
+    public static string ProbeTlsProtocol(string endpointUrl, string caCertPath, bool requireTls13) {
+        var uri = new Uri(endpointUrl);
+        if (!string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase)) {
+            return "HTTP (plaintext)";
+        }
+
+        var caCerts = new List<X509Certificate2>();
+        try {
+            var allowedRoots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (!string.IsNullOrWhiteSpace(caCertPath)) {
+                caCerts = LoadCertificates(caCertPath);
+                foreach (var c in caCerts) {
+                    if (!string.IsNullOrEmpty(c.Thumbprint)) {
+                        allowedRoots.Add(c.Thumbprint);
+                    }
+                }
+            }
+
+            using (var tcp = new TcpClient()) {
+                var connectTask = tcp.ConnectAsync(uri.Host, uri.Port);
+                if (!connectTask.Wait(5000)) {
+                    throw new TimeoutException("Timed out connecting to " + uri.Host + ":" + uri.Port);
+                }
+                if (connectTask.IsFaulted && connectTask.Exception != null) {
+                    throw connectTask.Exception.GetBaseException();
+                }
+
+                RemoteCertificateValidationCallback callback = (sender, cert, chain, errs) =>
+                    ValidateCertAgainstCustomCa(cert, errs, caCerts, allowedRoots);
+
+                using (var ssl = new SslStream(tcp.GetStream(), false, callback)) {
+                    SslProtocols enabled = requireTls13 ? (SslProtocols)Tls13ProtocolValue : SslProtocols.None;
+                    ssl.AuthenticateAsClient(uri.Host, null, enabled, false);
+                    return FormatSslProtocol(ssl.SslProtocol);
+                }
+            }
+        } catch (Exception ex) {
+            var msgs = new List<string>();
+            for (Exception cur = ex; cur != null; cur = cur.InnerException) {
+                if (!string.IsNullOrWhiteSpace(cur.Message) && !msgs.Contains(cur.Message)) {
+                    msgs.Add(cur.Message);
+                }
+            }
+            throw new Exception(string.Join(" -> ", msgs));
+        } finally {
+            foreach (var c in caCerts) {
+                c.Dispose();
+            }
+        }
+    }
+
     public static string PostOtlpJson(string endpointUrl, byte[] utf8Payload, string caCertPath) {
         var caCerts = new List<X509Certificate2>();
         try {
             bool isHttps = endpointUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
+            var allowedRoots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             if (isHttps && !string.IsNullOrWhiteSpace(caCertPath)) {
                 caCerts = LoadCertificates(caCertPath);
+                foreach (var c in caCerts) {
+                    if (!string.IsNullOrEmpty(c.Thumbprint)) {
+                        allowedRoots.Add(c.Thumbprint);
+                    }
+                }
             }
 
             using (var handler = new HttpClientHandler()) {
                 if (isHttps && caCerts.Count > 0) {
-                    var allowedRoots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                    foreach (var c in caCerts) {
-                        if (!string.IsNullOrEmpty(c.Thumbprint)) {
-                            allowedRoots.Add(c.Thumbprint);
-                        }
-                    }
-
-                    handler.ServerCertificateCustomValidationCallback = (req, cert, chain, errs) => {
-                        if (cert == null) return false;
-                        if ((errs & (SslPolicyErrors.RemoteCertificateNotAvailable | SslPolicyErrors.RemoteCertificateNameMismatch)) != 0) {
-                            return false;
-                        }
-                        if (errs == SslPolicyErrors.None) {
-                            return true;
-                        }
-
-                        using (var customChain = new X509Chain())
-                        using (var serverCert = new X509Certificate2(cert)) {
-                            foreach (var ca in caCerts) {
-                                customChain.ChainPolicy.ExtraStore.Add(ca);
-                            }
-                            customChain.ChainPolicy.VerificationFlags = X509VerificationFlags.AllowUnknownCertificateAuthority;
-                            customChain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
-
-                            if (!customChain.Build(serverCert)) {
-                                return false;
-                            }
-
-                            foreach (var st in customChain.ChainStatus) {
-                                if ((st.Status & ~X509ChainStatusFlags.UntrustedRoot) != X509ChainStatusFlags.NoError) {
-                                    return false;
-                                }
-                            }
-
-                            if (customChain.ChainElements.Count == 0) {
-                                return false;
-                            }
-                            var root = customChain.ChainElements[customChain.ChainElements.Count - 1].Certificate;
-                            return !string.IsNullOrEmpty(root.Thumbprint) && allowedRoots.Contains(root.Thumbprint);
-                        }
-                    };
+                    handler.ServerCertificateCustomValidationCallback = (req, cert, chain, errs) =>
+                        ValidateCertAgainstCustomCa(cert, errs, caCerts, allowedRoots);
                 }
 
                 using (var client = new HttpClient(handler)) {
@@ -328,6 +407,64 @@ function Read-LinesShared {
     return $lines
 }
 
+function Invoke-CurlOtlpPost {
+    param(
+        [string]$TargetUrl,
+        [byte[]]$PayloadBytes,
+        [string]$CaFile,
+        [bool]$ForceTls13
+    )
+
+    $curlCmd = Get-Command "curl.exe" -ErrorAction SilentlyContinue
+    if ($null -eq $curlCmd) {
+        return [PSCustomObject]@{ Succeeded = $false; Protocol = ""; Error = "curl.exe not found" }
+    }
+
+    $tmpPayload = Join-Path ([System.IO.Path]::GetTempPath()) ("cta-otlp-" + [Guid]::NewGuid().ToString("N") + ".json")
+    try {
+        [System.IO.File]::WriteAllBytes($tmpPayload, $PayloadBytes)
+        $curlArgs = New-Object System.Collections.Generic.List[string]
+        $curlArgs.Add("--silent")
+        $curlArgs.Add("--show-error")
+        $curlArgs.Add("--fail")
+        $curlArgs.Add("--max-time")
+        $curlArgs.Add("10")
+        if ($ForceTls13) {
+            $curlArgs.Add("--tlsv1.3")
+            $curlArgs.Add("--tls-max")
+            $curlArgs.Add("1.3")
+        }
+        if (-not [string]::IsNullOrWhiteSpace($CaFile)) {
+            $curlArgs.Add("--cacert")
+            $curlArgs.Add($CaFile)
+        }
+        $curlArgs.Add("-H")
+        $curlArgs.Add("Content-Type: application/json; charset=utf-8")
+        $curlArgs.Add("--data-binary")
+        $curlArgs.Add("@$tmpPayload")
+        $curlArgs.Add($TargetUrl)
+
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        try {
+            $out = & $curlCmd.Source @($curlArgs.ToArray()) 2>&1
+            $code = $LASTEXITCODE
+        } finally {
+            $ErrorActionPreference = $prevEap
+        }
+
+        if ($code -eq 0) {
+            $protoLabel = if ($ForceTls13) { "TLS 1.3 (via curl.exe)" } else { "HTTPS (via curl.exe)" }
+            return [PSCustomObject]@{ Succeeded = $true; Protocol = $protoLabel; Error = "" }
+        }
+        return [PSCustomObject]@{ Succeeded = $false; Protocol = ""; Error = ("curl.exe exit ${code}: " + (($out | ForEach-Object { "$_" }) -join " ")) }
+    } finally {
+        if (Test-Path -LiteralPath $tmpPayload) {
+            Remove-Item -LiteralPath $tmpPayload -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
 $svcEnv = Get-ServiceEnvironmentMap -SvcName $ServiceName
 $ResolvedOutputPath = Resolve-OutputFilePath -ExplicitPath $OutputPath -SvcEnv $svcEnv
 $targetInfo = Resolve-TargetEndpointAndCa `
@@ -344,9 +481,23 @@ if (-not [string]::IsNullOrWhiteSpace($CaCertPath)) {
     $CaCertPath = (Resolve-Path -LiteralPath $CaCertPath).Path
 }
 
+$isHttpsEndpoint = $Endpoint.StartsWith("https://", [System.StringComparison]::OrdinalIgnoreCase)
+$configuredTlsMin = if (-not [string]::IsNullOrWhiteSpace($env:COPILOT_OTEL_TLS_MIN_VERSION)) {
+    $env:COPILOT_OTEL_TLS_MIN_VERSION.Trim()
+} elseif ($svcEnv.ContainsKey("COPILOT_OTEL_TLS_MIN_VERSION")) {
+    $svcEnv["COPILOT_OTEL_TLS_MIN_VERSION"].Trim()
+} else {
+    ""
+}
+$effectiveRequireTls13 = $RequireTls13.IsPresent -or ($isHttpsEndpoint -and $configuredTlsMin -eq "1.3")
+
 Write-Host "[Config] OTLP Endpoint : $Endpoint"
-if (-not [string]::IsNullOrWhiteSpace($CaCertPath) -and $Endpoint.StartsWith("https://", [System.StringComparison]::OrdinalIgnoreCase)) {
-    Write-Host "[Config] CA Certificate: $CaCertPath"
+if ($isHttpsEndpoint) {
+    if (-not [string]::IsNullOrWhiteSpace($CaCertPath)) {
+        Write-Host "[Config] CA Certificate: $CaCertPath"
+    }
+    $tlsReqLabel = if ($effectiveRequireTls13) { "TLS 1.3 required" } elseif (-not [string]::IsNullOrWhiteSpace($configuredTlsMin)) { "TLS $configuredTlsMin+ (TLS 1.3 preferred)" } else { "HTTPS (TLS 1.3 preferred)" }
+    Write-Host "[Config] TLS Policy    : $tlsReqLabel"
 }
 Write-Host "[Config] JSONL Output  : $ResolvedOutputPath"
 
@@ -492,18 +643,40 @@ $otlpPayload = @{
 $jsonBody = $otlpPayload | ConvertTo-Json -Depth 15 -Compress
 $utf8Bytes = [System.Text.Encoding]::UTF8.GetBytes($jsonBody)
 
+$negotiatedTls = ""
 Write-Host "[Send] Sending synthetic OTLP trace (traceId=$traceId) to $Endpoint ..."
 try {
-    $null = [CopilotOtlpTestHttpClient]::PostOtlpJson($Endpoint, $utf8Bytes, $CaCertPath)
+    if ($isHttpsEndpoint) {
+        $negotiatedTls = [CopilotOtlpTestHttpClientV2]::ProbeTlsProtocol($Endpoint, $CaCertPath, $effectiveRequireTls13)
+        Write-Host "[TLS]  Handshake succeeded: $negotiatedTls" -ForegroundColor Green
+    }
+    $null = [CopilotOtlpTestHttpClientV2]::PostOtlpJson($Endpoint, $utf8Bytes, $CaCertPath)
     Write-Host "[Send] HTTP POST succeeded." -ForegroundColor Green
 } catch {
-    Write-Host "[FAIL] Failed to send OTLP trace to $Endpoint." -ForegroundColor Red
-    Write-Host "       Ensure otelcol-contrib is running (Windows Service 'CopilotOtelCollector' or foreground)." -ForegroundColor Yellow
-    if ($Endpoint.StartsWith("https://", [System.StringComparison]::OrdinalIgnoreCase)) {
-        Write-Host "       For Direct TLS, also verify server certificate SAN, Windows Firewall, and -CaCertPath." -ForegroundColor Yellow
+    $dotnetErr = $_.Exception.Message
+    $fallbackDone = $false
+    if ($isHttpsEndpoint) {
+        $curlRes = Invoke-CurlOtlpPost -TargetUrl $Endpoint -PayloadBytes $utf8Bytes -CaFile $CaCertPath -ForceTls13 $effectiveRequireTls13
+        if ($curlRes.Succeeded) {
+            $negotiatedTls = $curlRes.Protocol
+            $fallbackDone = $true
+            Write-Warning ".NET SChannel TLS handshake failed ($dotnetErr), but curl.exe verification succeeded ($negotiatedTls)."
+            Write-Host "[Send] HTTP POST succeeded ($negotiatedTls)." -ForegroundColor Green
+        }
     }
-    Write-Host "       Error: $($_.Exception.Message)" -ForegroundColor Red
-    exit 1
+
+    if (-not $fallbackDone) {
+        Write-Host "[FAIL] Failed to send OTLP trace to $Endpoint." -ForegroundColor Red
+        Write-Host "       Ensure otelcol-contrib is running (Windows Service 'CopilotOtelCollector' or foreground)." -ForegroundColor Yellow
+        if ($isHttpsEndpoint) {
+            Write-Host "       For Direct TLS, also verify server certificate SAN, Windows Firewall, and -CaCertPath." -ForegroundColor Yellow
+            if ($effectiveRequireTls13) {
+                Write-Host "       Note: Windows 10 / Server 2019 SChannel (PowerShell 5.1) does not support TLS 1.3. VS Code / Copilot CLI support TLS 1.3 natively; verify with PowerShell 7+ or re-run setup with -TlsMinVersion 1.2 if legacy Windows 10 SChannel clients are required." -ForegroundColor Yellow
+            }
+        }
+        Write-Host "       Error: $dotnetErr" -ForegroundColor Red
+        exit 1
+    }
 }
 
 # Wait for batch + file exporter flush
@@ -557,6 +730,13 @@ function Assert-Condition {
 Write-Host ""
 Write-Host "=== Verification Results ==="
 
+if ($isHttpsEndpoint) {
+    if ($effectiveRequireTls13) {
+        Assert-Condition ($negotiatedTls -like "TLS 1.3*") "HTTPS negotiated TLS 1.3 ($negotiatedTls)"
+    } else {
+        Assert-Condition (-not [string]::IsNullOrWhiteSpace($negotiatedTls)) "HTTPS TLS handshake verified ($negotiatedTls)"
+    }
+}
 Assert-Condition ($matchedLines.Count -gt 0) "Trace ($traceId) written to JSONL ($ResolvedOutputPath)"
 
 if ($matchedLines.Count -gt 0) {

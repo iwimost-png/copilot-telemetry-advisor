@@ -28,6 +28,6 @@ $env:NODE_EXTRA_CA_CERTS = "$env:LOCALAPPDATA\CopilotTelemetryAdvisor\certs\extr
 
 ## 注意事項
 
-- ローカル検証時は `http://127.0.0.1:4318`、社内チーム集約時は Direct TLS 有効化済みの `https://<社内サーバ>:4318` を指定してください（平文 HTTP を社内ネットワーク外へ送信しないでください）。
+- ローカル検証時は `http://127.0.0.1:4318`、社内チーム集約時は Direct TLS 1.3 有効化済みの `https://<社内サーバ>:4318` を指定してください（Node.js ベースの Copilot CLI は TLS 1.3 にネイティブ対応しています。平文 HTTP を社内ネットワーク外へ送信しないでください）。
 - `captureContent` を有効にするとプロンプト本文やツール引数が送信されますが、OTel Collector の `transform/sanitize` プロセッサで API キー・トークン類は `[REDACTED]` にマスクされ、`gen_ai.tool.definitions` は削除された上で JSONL に保存されます。
 - 収集された JSONL ファイル（`data/raw/traces.jsonl` 等）はローカル専用とし、Git にはコミットしないでください。

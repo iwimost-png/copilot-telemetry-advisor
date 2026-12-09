@@ -68,6 +68,10 @@ public static class ConfigurationLoader
         if (!string.IsNullOrWhiteSpace(llmProvider))
             options.Advice.Provider = llmProvider;
 
+        var adviceMode = GetEnvOrFile("CTA_ADVICE_MODE", envVarsFromFile);
+        if (!string.IsNullOrWhiteSpace(adviceMode))
+            options.Advice.Mode = adviceMode;
+
         var openAiEndpoint = GetEnvOrFile("CTA_OPENAI_ENDPOINT", envVarsFromFile);
         if (!string.IsNullOrWhiteSpace(openAiEndpoint))
             options.Advice.OpenAICompatible.Endpoint = openAiEndpoint;

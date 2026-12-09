@@ -1,4 +1,9 @@
 using System.Net;
+using System.Net.Security;
+using System.Net.Sockets;
+using System.Security.Authentication;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using CopilotTelemetryAdvisor.Cli.Web;
@@ -464,6 +469,174 @@ public sealed class WebUiApiTests : IDisposable
         {
             await app.StopAsync();
         }
+    }
+
+    [Fact]
+    public async Task WebUi_Https_EnforcesTls13ByDefault_RejectsTls12_AndSetsHstsHeader()
+    {
+        await SeedRichTelemetryDatabaseAsync();
+        var (certPath, keyPath) = CreateSelfSignedPemPair();
+
+        await using var app = TelemetryWebHost.BuildApplication(new WebServerOptions
+        {
+            DbPath = _dbPath,
+            ReportsDir = _reportsDir,
+            Host = "127.0.0.1",
+            Port = 0,
+            TlsCertPath = certPath,
+            TlsKeyPath = keyPath,
+            TlsMinVersion = "1.3"
+        });
+
+        await app.StartAsync();
+        try
+        {
+            var server = app.Services.GetRequiredService<IServer>();
+            var baseUrl = server.Features.Get<IServerAddressesFeature>()!.Addresses.First();
+            Assert.StartsWith("https://127.0.0.1:", baseUrl, StringComparison.Ordinal);
+            var uri = new Uri(baseUrl);
+
+            // 1. Direct SslStream probe confirms TLS 1.3 negotiation
+            using (var tcp = new TcpClient())
+            {
+                await tcp.ConnectAsync(uri.Host, uri.Port);
+                using var ssl = new SslStream(tcp.GetStream(), false, (_, _, _, _) => true);
+                await ssl.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
+                {
+                    TargetHost = uri.Host,
+                    EnabledSslProtocols = SslProtocols.Tls13
+                });
+                Assert.Equal(SslProtocols.Tls13, ssl.SslProtocol);
+            }
+
+            // 2. HTTPS GET /api/meta over TLS 1.3 succeeds and returns HSTS header
+            using (var tls13Handler = new SocketsHttpHandler
+            {
+                SslOptions = new SslClientAuthenticationOptions
+                {
+                    EnabledSslProtocols = SslProtocols.Tls13,
+                    RemoteCertificateValidationCallback = (_, _, _, _) => true
+                }
+            })
+            using (var tls13Http = new HttpClient(tls13Handler) { BaseAddress = uri })
+            {
+                var res = await tls13Http.GetAsync("/api/meta");
+                Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+                Assert.True(res.Headers.Contains("Strict-Transport-Security"));
+                var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+                Assert.Equal(2, doc.RootElement.GetProperty("stats").GetProperty("totalSessions").GetInt32());
+            }
+
+            // 3. TLS 1.2-only client MUST be rejected when TlsMinVersion = "1.3"
+            using (var tls12Handler = new SocketsHttpHandler
+            {
+                SslOptions = new SslClientAuthenticationOptions
+                {
+                    EnabledSslProtocols = SslProtocols.Tls12,
+                    RemoteCertificateValidationCallback = (_, _, _, _) => true
+                }
+            })
+            using (var tls12Http = new HttpClient(tls12Handler) { BaseAddress = uri })
+            {
+                await Assert.ThrowsAnyAsync<Exception>(() => tls12Http.GetAsync("/api/meta"));
+            }
+        }
+        finally
+        {
+            await app.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task WebUi_Https_AllowsTls12Fallback_WhenTlsMinVersionIs12()
+    {
+        await SeedRichTelemetryDatabaseAsync();
+        var (certPath, keyPath) = CreateSelfSignedPemPair();
+
+        await using var app = TelemetryWebHost.BuildApplication(new WebServerOptions
+        {
+            DbPath = _dbPath,
+            ReportsDir = _reportsDir,
+            Host = "127.0.0.1",
+            Port = 0,
+            TlsCertPath = certPath,
+            TlsKeyPath = keyPath,
+            TlsMinVersion = "1.2"
+        });
+
+        await app.StartAsync();
+        try
+        {
+            var server = app.Services.GetRequiredService<IServer>();
+            var uri = new Uri(server.Features.Get<IServerAddressesFeature>()!.Addresses.First());
+
+            foreach (var proto in new[] { SslProtocols.Tls13, SslProtocols.Tls12 })
+            {
+                using var handler = new SocketsHttpHandler
+                {
+                    SslOptions = new SslClientAuthenticationOptions
+                    {
+                        EnabledSslProtocols = proto,
+                        RemoteCertificateValidationCallback = (_, _, _, _) => true
+                    }
+                };
+                using var http = new HttpClient(handler) { BaseAddress = uri };
+                var res = await http.GetAsync("/api/meta");
+                Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+            }
+        }
+        finally
+        {
+            await app.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task CliServe_ValidatesTlsFlags()
+    {
+        await SeedRichTelemetryDatabaseAsync();
+
+        var errPartial = new StringWriter();
+        var rcPartial = await CopilotTelemetryAdvisor.Cli.CliRunner.RunAsync(
+            ["serve", "--db", _dbPath, "--tls-cert", "server.crt"],
+            new StringWriter(), errPartial, _tempDir);
+        Assert.Equal(2, rcPartial);
+        Assert.Contains("--tls-key", errPartial.ToString());
+
+        var errBadVer = new StringWriter();
+        var rcBadVer = await CopilotTelemetryAdvisor.Cli.CliRunner.RunAsync(
+            ["serve", "--db", _dbPath, "--tls-min-version", "1.1"],
+            new StringWriter(), errBadVer, _tempDir);
+        Assert.Equal(2, rcBadVer);
+        Assert.Contains("1.3", errBadVer.ToString());
+
+        var errMissing = new StringWriter();
+        var rcMissing = await CopilotTelemetryAdvisor.Cli.CliRunner.RunAsync(
+            ["serve", "--db", _dbPath, "--tls-cert", "missing.crt", "--tls-key", "missing.key"],
+            new StringWriter(), errMissing, _tempDir);
+        Assert.Equal(1, rcMissing);
+        Assert.Contains("not found", errMissing.ToString(), StringComparison.OrdinalIgnoreCase);
+    }
+
+    private (string CertPath, string KeyPath) CreateSelfSignedPemPair()
+    {
+        using var rsa = RSA.Create(2048);
+        var req = new CertificateRequest("CN=localhost", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        req.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
+        req.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature | X509KeyUsageFlags.KeyEncipherment, true));
+        req.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(new OidCollection { new Oid("1.3.6.1.5.5.7.3.1") }, false));
+        var san = new SubjectAlternativeNameBuilder();
+        san.AddDnsName("localhost");
+        san.AddIpAddress(IPAddress.Loopback);
+        req.CertificateExtensions.Add(san.Build());
+
+        var now = DateTimeOffset.UtcNow;
+        using var cert = req.CreateSelfSigned(now.AddDays(-1), now.AddDays(7));
+        var certPath = Path.Combine(_tempDir, "server.crt");
+        var keyPath = Path.Combine(_tempDir, "server.key");
+        File.WriteAllText(certPath, cert.ExportCertificatePem(), new UTF8Encoding(false));
+        File.WriteAllText(keyPath, rsa.ExportRSAPrivateKeyPem(), new UTF8Encoding(false));
+        return (certPath, keyPath);
     }
 
     private static long ToUnixNano(DateTimeOffset dto) =>

@@ -873,7 +873,7 @@
     <div class="meta-pills">
       <span class="meta-pill">所要時間: 約 1〜3 分（配布キットは 1 クリック）</span>
       <span class="meta-pill">PC 管理者権限: 不要</span>
-      <span class="meta-pill">通信保護: Direct TLS (HTTPS / TLS 1.2+) 対応</span>
+      <span class="meta-pill">通信保護: Direct TLS 1.3 (HTTPS) 対応</span>
       <span class="meta-pill">個人識別: OFF（captureIdentity: false）</span>
       <span class="meta-pill">機密トークン: 収集サーバ側で自動 [REDACTED]</span>
     </div>
@@ -976,7 +976,7 @@
           </thead>
           <tbody>
             <tr><td style="white-space:nowrap;"><strong>送信・分析される</strong></td><td>使用モデル名、入力/出力/キャッシュ読込トークン数、ツール実行結果（成功/エラー）、マスク済みプロンプト/応答本文</td><td>ルールベース集計と上位 5〜10% の改善分析に使用（90 日経過後自動削除）</td></tr>
-            <tr><td style="white-space:nowrap;"><strong>通信経路の暗号化</strong></td><td>クライアント → 社内収集サーバ間のテレメトリ通信</td><td>チーム運用時は <strong>Direct TLS（HTTPS / TLS 1.2 以上）</strong>＋ 社内専用 CA 証明書で暗号化</td></tr>
+            <tr><td style="white-space:nowrap;"><strong>通信経路の暗号化</strong></td><td>クライアント → 社内収集サーバ間のテレメトリ通信</td><td>チーム運用時は <strong>Direct TLS 1.3（HTTPS / 既定 TLS 1.3）</strong>＋ 社内専用 CA 証明書で暗号化</td></tr>
             <tr><td style="white-space:nowrap;"><strong>送信されない</strong></td><td>ユーザー名・社員 ID・マシン識別子</td><td><code>captureIdentity: false</code> により無効化</td></tr>
             <tr><td style="white-space:nowrap;"><strong>保存前に自動マスク</strong></td><td>API キー（<code>ghp_*</code> / <code>sk-*</code> / <code>AKIA*</code>）、<code>Bearer</code> トークン、<code>Password=</code>、秘密鍵</td><td>収集サーバ側で <code>[REDACTED]</code> に即時置換（生データは未保存）</td></tr>
           </tbody>

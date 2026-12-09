@@ -108,16 +108,24 @@ public sealed class AdviceOptions
     public AzureOpenAIOptions AzureOpenAI { get; set; } = new();
     public CopilotCliProviderOptions CopilotCli { get; set; } = new();
 
+    /// <summary>
+    /// Advice generation pipeline mode: "SingleStage" (1 LLM call, default) or
+    /// "TwoStage" (2 LLM calls: Stage 1 asset audit/consolidation -> Stage 2 telemetry issue remediation).
+    /// </summary>
+    public string Mode { get; set; } = "SingleStage";
+
     public float? Temperature { get; set; } = 0.2f;
     public int MaxOutputTokens { get; set; } = 4096;
     public int MaxPromptChars { get; set; } = 32_000;
     public int MaxInstructionCharsPerFile { get; set; } = 6_000;
     public int MaxInstructionsTotalChars { get; set; } = 14_000;
+    public int MaxStage1SummaryChars { get; set; } = 8_000;
     public int MaxSessionsInPrompt { get; set; } = 10;
     public bool RedactPromptSecrets { get; set; } = true;
     public int MaxRetries { get; set; } = 3;
     public int RetryBaseDelayMs { get; set; } = 1_500;
     public int RequestTimeoutSeconds { get; set; } = 180;
+    public AssetAuditOptions AssetAudit { get; set; } = new();
 
     /// <summary>
     /// Optional extra relative file or directory paths to scan for instruction/skill Markdown files.
@@ -132,6 +140,17 @@ public sealed class AdviceOptions
         ".git", "node_modules", "bin", "obj", "data", "tools", "output",
         ".vs", ".vscode", "packages", "dist", "build", "target", ".venv", "venv"
     ];
+}
+
+public sealed class AssetAuditOptions
+{
+    public int AlwaysLoadedFileWarningChars { get; set; } = 4_000;
+    public int AlwaysLoadedFileWarningLines { get; set; } = 120;
+    public int AlwaysLoadedTotalWarningChars { get; set; } = 8_000;
+    public int SkillFileWarningChars { get; set; } = 6_000;
+    public int SkillFileWarningLines { get; set; } = 180;
+    public int MinDuplicateLineLength { get; set; } = 24;
+    public double OverlapSimilarityThreshold { get; set; } = 0.25;
 }
 
 public sealed class OpenAICompatibleOptions

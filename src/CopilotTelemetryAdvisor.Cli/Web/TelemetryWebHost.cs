@@ -2,6 +2,8 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Reflection;
+using System.Security.Authentication;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using CopilotTelemetryAdvisor.Core.Models;
@@ -25,12 +27,18 @@ internal sealed record WebServerOptions
     public string Host { get; init; } = "127.0.0.1";
     public int Port { get; init; } = 5000;
     public bool OpenBrowser { get; init; }
+    public string? TlsCertPath { get; init; }
+    public string? TlsKeyPath { get; init; }
+    public string TlsMinVersion { get; init; } = "1.3";
     public AnalysisOptions AnalysisOptions { get; init; } = new();
+
+    public bool UseHttps => !string.IsNullOrWhiteSpace(TlsCertPath) || !string.IsNullOrWhiteSpace(TlsKeyPath);
 }
 
 /// <summary>
 /// Lightweight local ASP.NET Core Minimal API host (Part B) bound by default to 127.0.0.1:5000.
 /// Queries SQLite strictly via Mode=ReadOnly and serves embedded offline static assets.
+/// Optionally serves HTTPS with TLS 1.3 enforcement when PEM certificate/key files are provided.
 /// </summary>
 internal static class TelemetryWebHost
 {
@@ -59,10 +67,49 @@ internal static class TelemetryWebHost
         return IPAddress.TryParse(h.Trim('[', ']'), out var ip) && IPAddress.IsLoopback(ip);
     }
 
+    public static SslProtocols ResolveSslProtocols(string? tlsMinVersion)
+    {
+        var normalized = string.IsNullOrWhiteSpace(tlsMinVersion) ? "1.3" : tlsMinVersion.Trim();
+        return normalized switch
+        {
+            "1.3" => SslProtocols.Tls13,
+            "1.2" => SslProtocols.Tls13 | SslProtocols.Tls12,
+            _ => throw new ArgumentException($"Invalid TLS minimum version '{tlsMinVersion}'. Supported values: '1.3', '1.2'.")
+        };
+    }
+
+    private static X509Certificate2 LoadServerCertificate(string certPath, string keyPath)
+    {
+        if (!File.Exists(certPath))
+            throw new FileNotFoundException($"TLS certificate file not found: {certPath}", certPath);
+        if (!File.Exists(keyPath))
+            throw new FileNotFoundException($"TLS private key file not found: {keyPath}", keyPath);
+
+        var cert = X509Certificate2.CreateFromPemFile(certPath, keyPath);
+        if (OperatingSystem.IsWindows())
+        {
+            var pfxBytes = cert.Export(X509ContentType.Pkcs12);
+            cert.Dispose();
+            return X509CertificateLoader.LoadPkcs12(pfxBytes, password: null);
+        }
+
+        return cert;
+    }
+
     public static WebApplication BuildApplication(WebServerOptions options)
     {
         var readRepo = new TelemetryReadRepository(options.DbPath);
         var reportsStore = new MarkdownReportsStore(options.ReportsDir);
+
+        X509Certificate2? serverCert = null;
+        SslProtocols sslProtocols = ResolveSslProtocols(options.TlsMinVersion);
+        if (options.UseHttps)
+        {
+            if (string.IsNullOrWhiteSpace(options.TlsCertPath) || string.IsNullOrWhiteSpace(options.TlsKeyPath))
+                throw new ArgumentException("Both --tls-cert and --tls-key must be specified together to enable HTTPS.");
+
+            serverCert = LoadServerCertificate(options.TlsCertPath, options.TlsKeyPath);
+        }
 
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
@@ -71,7 +118,21 @@ internal static class TelemetryWebHost
         var hostForUrl = options.Host.Contains(':') && !options.Host.StartsWith('[')
             ? $"[{options.Host}]"
             : options.Host;
-        builder.WebHost.UseUrls($"http://{hostForUrl}:{options.Port}");
+        var scheme = options.UseHttps ? "https" : "http";
+        builder.WebHost.UseUrls($"{scheme}://{hostForUrl}:{options.Port}");
+
+        if (serverCert is not null)
+        {
+            builder.WebHost.UseKestrelHttpsConfiguration();
+            builder.WebHost.ConfigureKestrel(kestrel =>
+            {
+                kestrel.ConfigureHttpsDefaults(https =>
+                {
+                    https.ServerCertificate = serverCert;
+                    https.SslProtocols = sslProtocols;
+                });
+            });
+        }
 
         builder.Services.ConfigureHttpJsonOptions(o =>
         {
@@ -80,6 +141,10 @@ internal static class TelemetryWebHost
         });
 
         var app = builder.Build();
+        if (serverCert is not null)
+        {
+            app.Lifetime.ApplicationStopped.Register(serverCert.Dispose);
+        }
 
         // Security headers & safe JSON API error handling on every response
         app.Use(async (ctx, next) =>
@@ -89,6 +154,10 @@ internal static class TelemetryWebHost
             ctx.Response.Headers["X-Content-Type-Options"] = "nosniff";
             ctx.Response.Headers["X-Frame-Options"] = "DENY";
             ctx.Response.Headers["Referrer-Policy"] = "no-referrer";
+            if (ctx.Request.IsHttps)
+            {
+                ctx.Response.Headers["Strict-Transport-Security"] = "max-age=31536000";
+            }
 
             bool isApi = ctx.Request.Path.StartsWithSegments("/api");
             if (isApi)
@@ -242,7 +311,10 @@ internal static class TelemetryWebHost
 
         if (!IsLoopbackHost(options.Host))
         {
-            await stderr.WriteLineAsync($"[WARN] Non-loopback host '{options.Host}' was explicitly requested. Conversation contents and tool payloads may be exposed over the network.");
+            var tlsNote = options.UseHttps
+                ? $"HTTPS enabled (min TLS {options.TlsMinVersion})"
+                : "HTTP plaintext! Consider specifying --tls-cert and --tls-key to enforce TLS 1.3";
+            await stderr.WriteLineAsync($"[WARN] Non-loopback host '{options.Host}' was explicitly requested ({tlsNote}). Conversation contents and tool payloads may be exposed over the network.");
         }
 
         await using var app = BuildApplication(options);
@@ -250,10 +322,18 @@ internal static class TelemetryWebHost
 
         var server = app.Services.GetRequiredService<IServer>();
         var addresses = server.Features.Get<IServerAddressesFeature>()?.Addresses;
-        var listeningUrl = addresses?.FirstOrDefault() ?? $"http://{options.Host}:{options.Port}";
+        var fallbackScheme = options.UseHttps ? "https" : "http";
+        var listeningUrl = addresses?.FirstOrDefault() ?? $"{fallbackScheme}://{options.Host}:{options.Port}";
 
         await stdout.WriteLineAsync("=== Copilot Telemetry Advisor Web UI (Read-Only) ===");
         await stdout.WriteLineAsync($"Listening URL : {listeningUrl}");
+        if (options.UseHttps)
+        {
+            var tlsLabel = string.Equals(options.TlsMinVersion, "1.2", StringComparison.Ordinal)
+                ? "TLS 1.3 preferred / TLS 1.2 compat (min=1.2)"
+                : "TLS 1.3 enforced (min=1.3)";
+            await stdout.WriteLineAsync($"TLS Policy    : {tlsLabel}");
+        }
         await stdout.WriteLineAsync($"SQLite DB     : {Path.GetFullPath(options.DbPath)} (Mode=ReadOnly)");
         await stdout.WriteLineAsync($"Reports Dir   : {Path.GetFullPath(options.ReportsDir)}");
         await stdout.WriteLineAsync("Press Ctrl+C to stop.");

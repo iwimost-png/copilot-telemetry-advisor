@@ -1,7 +1,10 @@
-# Direct TLS overlay for OpenTelemetry Collector Contrib (OTLP/HTTP over HTTPS)
+# Direct TLS 1.3 overlay for OpenTelemetry Collector Contrib (OTLP/HTTP over HTTPS)
 #
 # Usage (merged with base config so all sanitization/redaction rules remain shared):
 #   otelcol-contrib.exe --config=otel-collector/config.yaml --config=otel-collector/config.tls.yaml
+#
+# Optional TLS 1.2 compatibility fallback (e.g., Windows 10 SChannel clients):
+#   otelcol-contrib.exe --config=otel-collector/config.yaml --config=otel-collector/config.tls.yaml --config=otel-collector/config.tls12-compat.yaml
 #
 # Required environment variables (configured automatically by scripts/setup-server-tls.ps1):
 #   COPILOT_OTEL_OUTPUT_PATH     Absolute path to traces.jsonl
@@ -17,4 +20,5 @@ receivers:
         tls:
           cert_file: "${env:COPILOT_OTEL_TLS_CERT_FILE}"
           key_file: "${env:COPILOT_OTEL_TLS_KEY_FILE}"
-          min_version: "1.2"
+          min_version: "1.3"
+          max_version: "1.3"

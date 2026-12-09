@@ -509,6 +509,276 @@ public sealed class AdviceTests : IDisposable
         Assert.True(File.Exists(previewPath));
     }
 
+    [Fact]
+    public void AssetAnalyzer_DetectsBloat_JapaneseAndEnglishDuplication_StructureWarnings_AndDormantSkills()
+    {
+        var report = BuildSampleReport(sessionCount: 2) with
+        {
+            CrossSession = new CrossSessionSummary
+            {
+                HealthySessions = 50,
+                FlaggedSessions = 10,
+                FlaggedSessionRatioPct = 16.67,
+                ObservedAssetSignals =
+                [
+                    new ObservedAssetSignal { Identifier = "build-fix", SignalKind = "skill_tool", InvocationCount = 5, SessionCount = 4, ErrorCount = 1 },
+                    new ObservedAssetSignal { Identifier = "/review", SignalKind = "slash_command", InvocationCount = 3, SessionCount = 3, ErrorCount = 0 }
+                ]
+            }
+        };
+
+        var sharedJapaneseRule = "- 変更後は必ず dotnet test を実行し、全テスト成功を確認すること。";
+        var sharedEnglishRule = "- Always register new services in ServiceCollectionExtensions.cs before running tests.";
+        var bloatedMain = "# Main Copilot Instructions\n" +
+                          sharedJapaneseRule + "\n" +
+                          sharedEnglishRule + "\n" +
+                          string.Join("\n", Enumerable.Range(1, 130).Select(i => $"- Detailed repository rule number {i} covering legacy constraints."));
+        var agentsMd = "# Agent Guidelines\n" +
+                       sharedJapaneseRule + "\n" +
+                       sharedEnglishRule + "\n" +
+                       "- Keep PRs small.\n";
+        var broadInstructions = """
+            ---
+            applyTo: "**"
+            ---
+            # Global Rules
+            - Follow naming conventions.
+            """;
+        var scopedInstructions = """
+            ---
+            applyTo: "**/*.cs"
+            ---
+            # C# Rules
+            - Enable nullable reference types.
+            """;
+        var activeSkill = """
+            ---
+            name: build-fix
+            description: |
+              C# コンパイルエラーと DI 登録漏れを修正するための標準手順スキル。
+            ---
+            # Build Fix Skill
+            1. Run dotnet build first.
+            """;
+        var dormantSkillNoDesc = """
+            ---
+            name: old-deploy
+            ---
+            # Old Deploy Skill
+            1. Deploy to staging server.
+            """;
+        var dormantSkillWithDesc = """
+            ---
+            name: legacy-sql
+            description: レガシー SQL ストアドプロシージャ移行時の検証手順を実行するスキル
+            ---
+            # Legacy SQL Skill
+            1. Check schema diff.
+            """;
+        var activePrompt = "# Code Review Prompt\nReview diff carefully.";
+        var dormantPrompt = "# Release Notes Prompt\nGenerate release notes.";
+
+        var assets = new List<CopilotAssetFile>
+        {
+            new(".github/copilot-instructions.md", "copilot-instructions", bloatedMain, bloatedMain.Length),
+            new("AGENTS.md", "agents-instructions", agentsMd, agentsMd.Length),
+            new(".github/instructions/global-oops.instructions.md", "instructions", broadInstructions, broadInstructions.Length),
+            new(".github/instructions/csharp.instructions.md", "instructions", scopedInstructions, scopedInstructions.Length),
+            new(".github/skills/build-fix/SKILL.md", "skill", activeSkill, activeSkill.Length),
+            new(".github/skills/old-deploy/SKILL.md", "skill", dormantSkillNoDesc, dormantSkillNoDesc.Length),
+            new(".github/skills/legacy-sql/SKILL.md", "skill", dormantSkillWithDesc, dormantSkillWithDesc.Length),
+            new(".github/prompts/review.prompt.md", "prompt-file", activePrompt, activePrompt.Length),
+            new(".github/prompts/release-notes.prompt.md", "prompt-file", dormantPrompt, dormantPrompt.Length)
+        };
+
+        var diag = CopilotAssetAnalyzer.Analyze(assets, report, new AssetAuditOptions
+        {
+            AlwaysLoadedFileWarningChars = 4000,
+            AlwaysLoadedFileWarningLines = 120,
+            AlwaysLoadedTotalWarningChars = 5000
+        });
+
+        // Bloat: bloatedMain + combined always-loaded total
+        Assert.True(diag.IsAlwaysLoadedTotalBloated);
+        Assert.Contains(diag.BloatFindings, b => b.RelativePath == ".github/copilot-instructions.md");
+        Assert.Contains(diag.BloatFindings, b => b.RelativePath == "(常時注入指示書 合計)");
+
+        // Overlap: duplicated Japanese & English rules between copilot-instructions.md and AGENTS.md
+        //          + overlapping applyTo between global-oops.instructions.md (**) and csharp.instructions.md (**/*.cs)
+        Assert.Contains(diag.OverlapFindings, o =>
+            o.OverlapKind == "duplicated_rules" &&
+            o.FileA == ".github/copilot-instructions.md" &&
+            o.FileB == "AGENTS.md" &&
+            o.DuplicateCount >= 2);
+        Assert.Contains(diag.OverlapFindings, o =>
+            o.OverlapKind == "overlapping_apply_to" &&
+            o.FileA == ".github/instructions/global-oops.instructions.md" &&
+            o.FileB == ".github/instructions/csharp.instructions.md");
+
+        // Structure warnings
+        Assert.Contains(diag.StructureWarnings, w => w.WarningCode == "DUPLICATE_GLOBAL_INSTRUCTIONS");
+        Assert.Contains(diag.StructureWarnings, w => w.WarningCode == "BROAD_APPLY_TO" && w.RelativePath.Contains("global-oops"));
+        Assert.Contains(diag.StructureWarnings, w => w.WarningCode == "MISSING_SKILL_DESCRIPTION" && w.RelativePath.Contains("old-deploy"));
+
+        // Active vs Dormant (Dead Skill) visibility!
+        Assert.Contains(diag.ActiveOnDemandAssets, a => a.RelativePath == ".github/skills/build-fix/SKILL.md" && a.ObservedInvocations == 5);
+        Assert.Contains(diag.ActiveOnDemandAssets, a => a.RelativePath == ".github/prompts/review.prompt.md" && a.ObservedInvocations == 3);
+
+        Assert.Equal(3, diag.DormantAssets.Count);
+        var deadNoDesc = Assert.Single(diag.DormantAssets, a => a.RelativePath == ".github/skills/old-deploy/SKILL.md");
+        Assert.Contains("description", deadNoDesc.DormancyHint!, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(diag.DormantAssets, a => a.RelativePath == ".github/skills/legacy-sql/SKILL.md");
+        Assert.Contains(diag.DormantAssets, a => a.RelativePath == ".github/prompts/release-notes.prompt.md");
+
+        // Always-loaded & conditional_auto files must NEVER be misclassified as dormant!
+        Assert.DoesNotContain(diag.DormantAssets, a => a.RelativePath == ".github/copilot-instructions.md");
+        Assert.DoesNotContain(diag.DormantAssets, a => a.RelativePath == ".github/instructions/csharp.instructions.md");
+    }
+
+    [Fact]
+    public void AssetAnalyzer_MarksOnDemandAssetsUnverified_WhenLegacyReportLacksCrossSessionSignals()
+    {
+        var legacyReport = BuildSampleReport(1); // CrossSession == null
+        var skill = new CopilotAssetFile(".github/skills/deploy/SKILL.md", "skill", "---\nname: deploy\ndescription: Deploy app safely to staging\n---\n# Deploy", 80);
+
+        var diag = CopilotAssetAnalyzer.Analyze([skill], legacyReport);
+        Assert.False(diag.HasFullSessionTelemetrySignals);
+        Assert.Empty(diag.DormantAssets);
+        Assert.Equal("unverified", Assert.Single(diag.Assets).UsageStatus);
+    }
+
+    [Fact]
+    public async Task ImprovementAdvisorService_TwoStageMode_CallsLlmTwice_PassesStage1ToStage2_SumsTokens_AndRespectsBudget()
+    {
+        var repoDir = Path.Combine(_tempDir, "two-stage-repo");
+        Directory.CreateDirectory(Path.Combine(repoDir, ".github", "skills", "build-fix"));
+        Directory.CreateDirectory(Path.Combine(repoDir, ".github", "skills", "dead-skill"));
+
+        await File.WriteAllTextAsync(
+            Path.Combine(repoDir, ".github", "copilot-instructions.md"),
+            "# Main Rules\n- Always run dotnet test before committing changes.\n" + new string('X', 2500));
+        await File.WriteAllTextAsync(
+            Path.Combine(repoDir, ".github", "skills", "build-fix", "SKILL.md"),
+            "---\nname: build-fix\ndescription: Fix dotnet compile errors systematically\n---\n# Build Fix\nRun dotnet build.");
+        await File.WriteAllTextAsync(
+            Path.Combine(repoDir, ".github", "skills", "dead-skill", "SKILL.md"),
+            "---\nname: dead-skill\n---\n# Dead Skill\nUnused workflow.");
+
+        var current = BuildSampleReport(sessionCount: 2) with
+        {
+            CrossSession = new CrossSessionSummary
+            {
+                HealthySessions = 50,
+                FlaggedSessions = 10,
+                FlaggedSessionRatioPct = 16.67,
+                RecurringToolErrors =
+                [
+                    new RecurringToolErrorCluster
+                    {
+                        ToolName = "run_in_terminal",
+                        Category = "Built-in",
+                        ErrorSignature = "error CS0246: Missing namespace",
+                        OccurrenceCount = 6,
+                        AffectedSessionCount = 5,
+                        AffectedSessionRatioPct = 8.33,
+                        ConsecutiveRetrySessionCount = 3,
+                        SampleSessionIds = ["sess-1", "sess-2"]
+                    }
+                ],
+                ObservedAssetSignals =
+                [
+                    new ObservedAssetSignal { Identifier = "build-fix", SignalKind = "skill_tool", InvocationCount = 4, SessionCount = 3 }
+                ]
+            }
+        };
+
+        var baseline = BuildSampleReport(sessionCount: 1) with
+        {
+            FromUtc = "2026-11-19T00:00:00.000Z",
+            ToUtc = "2026-11-26T00:00:00.000Z",
+            Overall = current.Overall with { WeightedCacheHitRatePct = 35.0 },
+            CrossSession = new CrossSessionSummary
+            {
+                HealthySessions = 48,
+                FlaggedSessions = 12,
+                FlaggedSessionRatioPct = 20.0,
+                RecurringToolErrors =
+                [
+                    new RecurringToolErrorCluster
+                    {
+                        ToolName = "run_in_terminal",
+                        Category = "Built-in",
+                        ErrorSignature = "error CS0246: Missing namespace",
+                        OccurrenceCount = 3,
+                        AffectedSessionCount = 2,
+                        AffectedSessionRatioPct = 3.33
+                    }
+                ]
+            }
+        };
+
+        var secretInStage1 = "ghp" + "_StageOneLeakedToken1234567890abcdef";
+        var client = new RecordingMultiCallChatClient([
+            ("## 1. 既存資産の健全性診断\nSTAGE1_CONSOLIDATION_PLAN_MARKER " + secretInStage1, 1000L, 400L),
+            ("## 5. 再発ツールエラー根絶\nSTAGE2_REMEDIATION_PLAN_MARKER", 1500L, 600L)
+        ]);
+
+        var options = new AdviceOptions
+        {
+            Mode = "TwoStage",
+            MaxPromptChars = 12_000,
+            RedactPromptSecrets = true
+        };
+
+        var service = new ImprovementAdvisorService(client, options);
+        var result = await service.GenerateAdviceAsync(
+            current,
+            repoDir,
+            "OpenAICompatible",
+            "gpt-4.1-mini",
+            baseline,
+            "baseline-prev.json");
+
+        Assert.Equal(2, client.Calls.Count);
+        Assert.Equal(ImprovementAdvisorService.ModeTwoStage, result.ExecutionMode);
+        Assert.NotNull(result.Stage2PromptInfo);
+        Assert.NotNull(result.AssetDiagnostics);
+        Assert.NotNull(result.BaselineComparison);
+
+        // Strict MaxPromptChars respected on BOTH stages
+        Assert.True(result.PromptInfo.TotalChars <= options.MaxPromptChars);
+        Assert.True(result.Stage2PromptInfo!.TotalChars <= options.MaxPromptChars);
+
+        // Stage 1 focuses on existing asset audit & dormant skills (dead-skill)
+        Assert.Contains("Stage 1", client.Calls[0].SystemPrompt);
+        Assert.Contains("dead-skill", client.Calls[0].UserPrompt);
+        Assert.Contains("Main Rules", client.Calls[0].UserPrompt);
+
+        // Stage 2 receives Stage 1 summary (redacted!), persistent baseline errors, and inefficient sessions
+        Assert.Contains("Stage 2", client.Calls[1].SystemPrompt);
+        Assert.Contains("STAGE1_CONSOLIDATION_PLAN_MARKER", client.Calls[1].UserPrompt);
+        Assert.DoesNotContain(secretInStage1, client.Calls[1].UserPrompt);
+        Assert.Contains("[REDACTED]", client.Calls[1].UserPrompt);
+        Assert.Contains("WORSENED", client.Calls[1].UserPrompt);
+        Assert.Contains("sess-1", client.Calls[1].UserPrompt);
+
+        // Aggregated token accounting across Stage 1 + Stage 2
+        Assert.Equal(2500L, result.LlmInputTokens);
+        Assert.Equal(1000L, result.LlmOutputTokens);
+        Assert.Equal(1000L, result.Stage1LlmInputTokens);
+        Assert.Equal(400L, result.Stage1LlmOutputTokens);
+        Assert.Equal(1500L, result.Stage2LlmInputTokens);
+        Assert.Equal(600L, result.Stage2LlmOutputTokens);
+
+        // Unified final Markdown report contains metadata + Stage 1 + Stage 2
+        Assert.Contains("2段階分析", result.MarkdownReport);
+        Assert.Contains("Stage1: in=1,000/out=400, Stage2: in=1,500/out=600", result.MarkdownReport);
+        Assert.Contains("死蔵候補 1 件", result.MarkdownReport);
+        Assert.Contains("未解消再発エラー 1 件", result.MarkdownReport);
+        Assert.Contains("STAGE1_CONSOLIDATION_PLAN_MARKER", result.MarkdownReport);
+        Assert.Contains("STAGE2_REMEDIATION_PLAN_MARKER", result.MarkdownReport);
+    }
+
     private static AnalysisReport BuildSampleReport(int sessionCount)
     {
         var sessions = Enumerable.Range(1, sessionCount).Select(i => new InefficientSessionReport
@@ -661,6 +931,48 @@ public sealed class AdviceTests : IDisposable
         {
             await Task.CompletedTask;
             yield return new ChatResponseUpdate(ChatRole.Assistant, replyText);
+        }
+
+        public object? GetService(Type serviceType, object? serviceKey = null) => null;
+        public void Dispose() { }
+    }
+
+    private sealed class RecordingMultiCallChatClient(IReadOnlyList<(string Reply, long InputTokens, long OutputTokens)> scriptedReplies) : IChatClient
+    {
+        public List<(string SystemPrompt, string UserPrompt)> Calls { get; } = [];
+
+        public Task<ChatResponse> GetResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            CancellationToken cancellationToken = default)
+        {
+            var msgList = messages.ToList();
+            var sys = msgList.FirstOrDefault(m => m.Role == ChatRole.System)?.Text ?? string.Empty;
+            var usr = msgList.LastOrDefault(m => m.Role == ChatRole.User)?.Text ?? string.Empty;
+            var idx = Math.Min(Calls.Count, scriptedReplies.Count - 1);
+            Calls.Add((sys, usr));
+
+            var (reply, inTok, outTok) = scriptedReplies[idx];
+            var response = new ChatResponse(new ChatMessage(ChatRole.Assistant, reply))
+            {
+                ModelId = "fake-two-stage",
+                Usage = new UsageDetails
+                {
+                    InputTokenCount = inTok,
+                    OutputTokenCount = outTok,
+                    TotalTokenCount = inTok + outTok
+                }
+            };
+            return Task.FromResult(response);
+        }
+
+        public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            await Task.CompletedTask;
+            yield break;
         }
 
         public object? GetService(Type serviceType, object? serviceKey = null) => null;

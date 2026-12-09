@@ -1,7 +1,10 @@
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using CopilotTelemetryAdvisor.Cli;
+using CopilotTelemetryAdvisor.Core.Advice;
 using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.AI;
 using Xunit;
 
 namespace CopilotTelemetryAdvisor.Tests;
@@ -266,5 +269,172 @@ public sealed class CliEndToEndTests : IDisposable
             new StringWriter(), badErr, _tempDir);
         Assert.Equal(2, rcBad);
         Assert.Contains("must be earlier than --to", badErr.ToString());
+    }
+
+    [Fact]
+    public async Task Cli_BaselineAutoAndFile_TwoStageAdvise_Weekly_AndEnvMode_EndToEnd()
+    {
+        var rawDir = Path.Combine(_tempDir, "raw");
+        var dbPath = Path.Combine(_tempDir, "telemetry.db");
+        var outDir = Path.Combine(_tempDir, "out");
+        var repoDir = Path.Combine(_tempDir, "repo");
+
+        Directory.CreateDirectory(Path.Combine(repoDir, ".github", "skills", "build-fix"));
+        Directory.CreateDirectory(Path.Combine(repoDir, ".github", "skills", "dead-skill"));
+
+        await File.WriteAllTextAsync(Path.Combine(repoDir, ".github", "copilot-instructions.md"),
+            "# Instructions\n- Always run dotnet test after edits.\n");
+        await File.WriteAllTextAsync(Path.Combine(repoDir, "AGENTS.md"),
+            "# Agents\n- Always run dotnet test after edits.\n");
+        await File.WriteAllTextAsync(Path.Combine(repoDir, ".github", "skills", "build-fix", "SKILL.md"),
+            "---\nname: build-fix\ndescription: Fix compile errors\n---\n# Build Fix\n");
+        await File.WriteAllTextAsync(Path.Combine(repoDir, ".github", "skills", "dead-skill", "SKILL.md"),
+            "---\nname: dead-skill\n---\n# Dead Skill\n");
+
+        // Week 1 (Dec 1-3): CS0246 error (1x) + ENOENT error (1x)
+        var w1 = new DateTimeOffset(2026, 12, 2, 10, 0, 0, TimeSpan.Zero);
+        var line1 = TestOtlpFactory.BuildOtlpLine(
+            TestOtlpFactory.MakeSpan("trB1", "spB1", null, "sess-week1", "chat", "chat", w1, durationMs: 300,
+                model: "claude-sonnet-4", inputTokens: 20_000, outputTokens: 300, cacheReadTokens: 8_000,
+                inputMessages: "fix compile"),
+            TestOtlpFactory.MakeSpan("trB1", "spB2", "spB1", "sess-week1", "execute_tool run_in_terminal", "execute_tool", w1.AddSeconds(2),
+                toolName: "run_in_terminal", isError: true, statusMessage: "CS0246 missing namespace"),
+            TestOtlpFactory.MakeSpan("trB1", "spB3", "spB1", "sess-week1", "execute_tool read_file", "execute_tool", w1.AddSeconds(4),
+                toolName: "read_file", isError: true, statusMessage: "ENOENT file not found"));
+
+        // Week 2 (Dec 4-6): CS0246 error worsened (2x), ENOENT resolved (0x), skill_build-fix invoked!
+        var w2 = new DateTimeOffset(2026, 12, 5, 10, 0, 0, TimeSpan.Zero);
+        var line2 = TestOtlpFactory.BuildOtlpLine(
+            TestOtlpFactory.MakeSpan("trC1", "spC1", null, "sess-week2", "chat", "chat", w2, durationMs: 250,
+                model: "claude-sonnet-4", inputTokens: 20_000, outputTokens: 300, cacheReadTokens: 14_000,
+                inputMessages: "fix compile again"),
+            TestOtlpFactory.MakeSpan("trC1", "spC2", "spC1", "sess-week2", "execute_tool run_in_terminal", "execute_tool", w2.AddSeconds(2),
+                toolName: "run_in_terminal", isError: true, statusMessage: "CS0246 missing namespace"),
+            TestOtlpFactory.MakeSpan("trC1", "spC3", "spC1", "sess-week2", "execute_tool run_in_terminal", "execute_tool", w2.AddSeconds(4),
+                toolName: "run_in_terminal", isError: true, statusMessage: "CS0246 missing namespace"),
+            TestOtlpFactory.MakeSpan("trC1", "spC4", "spC1", "sess-week2", "execute_tool skill_build-fix", "execute_tool", w2.AddSeconds(6),
+                toolName: "skill_build-fix", isError: false));
+
+        await File.WriteAllTextAsync(Path.Combine(rawDir, "traces.jsonl"), line1 + "\n" + line2 + "\n", new UTF8Encoding(false));
+
+        Assert.Equal(0, await CliRunner.RunAsync(["ingest", "--raw-dir", rawDir, "--db", dbPath], new StringWriter(), new StringWriter(), _tempDir));
+
+        // 1. analyze Week 1 (baseline JSON file)
+        Assert.Equal(0, await CliRunner.RunAsync(
+            ["analyze", "--from", "2026-12-01", "--to", "2026-12-03", "--db", dbPath, "--out-dir", outDir],
+            new StringWriter(), new StringWriter(), _tempDir));
+        var week1Json = Path.Combine(outDir, "analysis-20261201_to_20261204.json");
+        Assert.True(File.Exists(week1Json));
+
+        // 2. analyze Week 2 with --baseline auto (DB previous equal window)
+        var anaAutoOut = new StringWriter();
+        var rcAnaAuto = await CliRunner.RunAsync(
+            ["analyze", "--from", "2026-12-04", "--to", "2026-12-06", "--baseline", "auto", "--db", dbPath, "--out-dir", outDir],
+            anaAutoOut, new StringWriter(), _tempDir);
+        Assert.Equal(0, rcAnaAuto);
+        Assert.Contains("Baseline Comparison", anaAutoOut.ToString());
+        Assert.Contains("persistent_errs=1", anaAutoOut.ToString());
+
+        var week2Json = Path.Combine(outDir, "analysis-20261204_to_20261207.json");
+        var week2Summary = Path.Combine(outDir, "summary-20261204_to_20261207.md");
+        using (var doc = JsonDocument.Parse(await File.ReadAllTextAsync(week2Json)))
+        {
+            var bc = doc.RootElement.GetProperty("baselineComparison");
+            Assert.Equal("previous-period-db", bc.GetProperty("baselineSource").GetString());
+            Assert.Equal(30.0, bc.GetProperty("overall").GetProperty("weightedCacheHitRateDeltaPt").GetDouble());
+            var cs = doc.RootElement.GetProperty("crossSession");
+            Assert.Equal(1, cs.GetProperty("recurringToolErrors").GetArrayLength());
+            Assert.True(cs.GetProperty("observedAssetSignals").GetArrayLength() >= 1);
+        }
+        var summaryMd = await File.ReadAllTextAsync(week2Summary);
+        Assert.Contains("### ベースライン比較（前回比）", summaryMd);
+        Assert.Contains("## 4. 横断分析サマリー（全セッション対象）", summaryMd);
+
+        // 3. advise --input week2 --baseline week1 --two-stage --dry-run-prompt
+        var previewFile = Path.Combine(outDir, "two-stage-preview.md");
+        var dryOut = new StringWriter();
+        var rcDry = await CliRunner.RunAsync(
+            ["advise", "--input", week2Json, "--baseline", week1Json, "--repo", repoDir, "--two-stage", "--dry-run-prompt", "--out", previewFile],
+            dryOut, new StringWriter(), _tempDir);
+        Assert.Equal(0, rcDry);
+        Assert.Contains("Execution Mode      : TwoStage", dryOut.ToString());
+        Assert.Contains("dormant_skills=1", dryOut.ToString());
+        var previewText = await File.ReadAllTextAsync(previewFile);
+        Assert.Contains("## STAGE 1: ASSET AUDIT - SYSTEM PROMPT", previewText);
+        Assert.Contains("## STAGE 2: ISSUE REMEDIATION (PREVIEW) - SYSTEM PROMPT", previewText);
+        Assert.Contains("dead-skill", previewText);
+        Assert.Contains("CS0246", previewText);
+
+        // 4. advise --baseline auto --two-stage (live fake client verifies 2 calls!)
+        var twoStageFake = new TwoStageRecordingClient();
+        var advOut = new StringWriter();
+        var adviceFile = Path.Combine(outDir, "two-stage-advice.md");
+        var rcAdv = await CliRunner.RunAsync(
+            ["advise", "--input", week2Json, "--baseline", "auto", "--repo", repoDir, "--out-dir", outDir, "--out", adviceFile, "--two-stage"],
+            advOut, new StringWriter(), _tempDir,
+            chatClientFactory: opt => new ResolvedChatClient(twoStageFake, opt.Provider, opt.OpenAICompatible.Model));
+        Assert.Equal(0, rcAdv);
+        Assert.Equal(2, twoStageFake.CallCount);
+        Assert.Contains("Execution Mode      : TwoStage", advOut.ToString());
+        var adviceText = await File.ReadAllTextAsync(adviceFile);
+        Assert.Contains("STAGE1_OK", adviceText);
+        Assert.Contains("STAGE2_OK", adviceText);
+
+        // 5. weekly --baseline auto --two-stage runs full pipeline with 2 LLM calls
+        var weeklyFake = new TwoStageRecordingClient();
+        var weeklyAdviceOut = Path.Combine(outDir, "weekly-two-stage.md");
+        var rcWeekly = await CliRunner.RunAsync(
+            ["weekly", "--raw-dir", rawDir, "--db", dbPath, "--out-dir", outDir, "--from", "2026-12-04", "--to", "2026-12-06", "--baseline", "auto", "--two-stage", "--repo", repoDir, "--out", weeklyAdviceOut],
+            new StringWriter(), new StringWriter(), _tempDir,
+            chatClientFactory: opt => new ResolvedChatClient(weeklyFake, opt.Provider, opt.OpenAICompatible.Model));
+        Assert.Equal(0, rcWeekly);
+        Assert.Equal(2, weeklyFake.CallCount);
+        Assert.True(File.Exists(weeklyAdviceOut));
+
+        // 6. Conflicting flags (--two-stage + --advice-mode SingleStage) fail fast with exit code 2
+        var conflictErr = new StringWriter();
+        var rcConflict = await CliRunner.RunAsync(
+            ["advise", "--input", week2Json, "--repo", repoDir, "--two-stage", "--advice-mode", "SingleStage", "--dry-run-prompt"],
+            new StringWriter(), conflictErr, _tempDir);
+        Assert.Equal(2, rcConflict);
+        Assert.Contains("Cannot specify --two-stage together with --advice-mode SingleStage", conflictErr.ToString());
+
+        // 7. CTA_ADVICE_MODE in .env loads cleanly
+        var envDir = Path.Combine(_tempDir, "env-mode-test");
+        Directory.CreateDirectory(envDir);
+        await File.WriteAllTextAsync(Path.Combine(envDir, ".env"), "CTA_ADVICE_MODE=TwoStage\n", new UTF8Encoding(false));
+        var cfg = ConfigurationLoader.Load(envDir);
+        Assert.Equal("TwoStage", cfg.Advice.Mode);
+    }
+
+    private sealed class TwoStageRecordingClient : IChatClient
+    {
+        public int CallCount { get; private set; }
+
+        public Task<ChatResponse> GetResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            CancellationToken cancellationToken = default)
+        {
+            CallCount++;
+            var text = CallCount == 1 ? "## 1. Stage1\nSTAGE1_OK" : "## 5. Stage2\nSTAGE2_OK";
+            return Task.FromResult(new ChatResponse(new ChatMessage(ChatRole.Assistant, text))
+            {
+                ModelId = "fake",
+                Usage = new UsageDetails { InputTokenCount = 500, OutputTokenCount = 200 }
+            });
+        }
+
+        public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            await Task.CompletedTask;
+            yield break;
+        }
+
+        public object? GetService(Type serviceType, object? serviceKey = null) => null;
+        public void Dispose() { }
     }
 }

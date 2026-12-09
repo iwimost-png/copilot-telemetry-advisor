@@ -87,6 +87,8 @@ public sealed record AnalysisReport
     public required IReadOnlyList<ToolFailureSummary> TopFailedTools { get; init; }
     public required SelectionSummary Selection { get; init; }
     public required IReadOnlyList<InefficientSessionReport> InefficientSessions { get; init; }
+    public CrossSessionSummary? CrossSession { get; init; }
+    public BaselineComparison? BaselineComparison { get; init; }
 }
 
 public sealed record OverallMetrics
@@ -141,6 +143,10 @@ public sealed record ToolFailureSummary
     public int TotalCalls { get; init; }
     public int ErrorCount { get; init; }
     public double ErrorRatePct { get; init; }
+    public string Category { get; init; } = "Built-in";
+    public int AffectedSessionCount { get; init; }
+    public int ConsecutiveRetrySessionCount { get; init; }
+    public double AvgDurationMs { get; init; }
 }
 
 public sealed record SelectionSummary
@@ -205,4 +211,190 @@ public sealed record SessionTurnExcerpt
     public long CacheReadInputTokens { get; init; }
     public string? InputExcerpt { get; init; }
     public string? OutputExcerpt { get; init; }
+}
+
+public sealed record CrossSessionSummary
+{
+    public int HealthySessions { get; init; }
+    public int FlaggedSessions { get; init; }
+    public double FlaggedSessionRatioPct { get; init; }
+    public double HealthyAvgTurns { get; init; }
+    public double FlaggedAvgTurns { get; init; }
+    public double HealthyWeightedCacheHitRatePct { get; init; }
+    public double FlaggedWeightedCacheHitRatePct { get; init; }
+    public double MedianTurnsPerSession { get; init; }
+    public int P90TurnsPerSession { get; init; }
+    public long MedianInputTokensPerSession { get; init; }
+    public long P90InputTokensPerSession { get; init; }
+    public int OverprovisionedHighTierSessions { get; init; }
+    public long OverprovisionedHighTierInputTokens { get; init; }
+    public int LowCacheSessions { get; init; }
+    public long LowCacheInputTokens { get; init; }
+    public IReadOnlyList<RuleDistributionSummary> AnomalyPatterns { get; init; } = [];
+    public IReadOnlyList<ToolCategorySummary> ToolCategories { get; init; } = [];
+    public IReadOnlyList<ToolUsageSummary> TopUsedTools { get; init; } = [];
+    public IReadOnlyList<RecurringToolErrorCluster> RecurringToolErrors { get; init; } = [];
+    public IReadOnlyList<ObservedAssetSignal> ObservedAssetSignals { get; init; } = [];
+    public IReadOnlyList<DailyAnalysisPoint> DailyTrend { get; init; } = [];
+}
+
+public sealed record RuleDistributionSummary
+{
+    public required string RuleId { get; init; }
+    public required string Category { get; init; }
+    public int SessionCount { get; init; }
+    public double SessionRatioPct { get; init; }
+    public long TotalInputTokensInSessions { get; init; }
+    public int TotalToolErrorsInSessions { get; init; }
+}
+
+public sealed record RecurringToolErrorCluster
+{
+    public required string ToolName { get; init; }
+    public required string Category { get; init; }
+    public required string ErrorSignature { get; init; }
+    public int OccurrenceCount { get; init; }
+    public int AffectedSessionCount { get; init; }
+    public double AffectedSessionRatioPct { get; init; }
+    public int ConsecutiveRetrySessionCount { get; init; }
+    public long TotalDurationMs { get; init; }
+    public IReadOnlyList<string> SampleSessionIds { get; init; } = [];
+    public string? SampleErrorType { get; init; }
+    public string? SampleArgumentsExcerpt { get; init; }
+    public string? SampleResultExcerpt { get; init; }
+}
+
+public sealed record ObservedAssetSignal
+{
+    public required string Identifier { get; init; }
+    public required string SignalKind { get; init; } // "skill_tool" | "file_read" | "slash_command" | "agent_mention" | "path_mention"
+    public int InvocationCount { get; init; }
+    public int SessionCount { get; init; }
+    public int ErrorCount { get; init; }
+    public string? LastSeenUtc { get; init; }
+}
+
+public sealed record DailyAnalysisPoint
+{
+    public required string DateUtc { get; init; }
+    public int SessionCount { get; init; }
+    public int FlaggedSessionCount { get; init; }
+    public int ChatTurns { get; init; }
+    public int ToolCalls { get; init; }
+    public int ToolErrors { get; init; }
+    public long InputTokens { get; init; }
+    public long OutputTokens { get; init; }
+    public long CacheReadInputTokens { get; init; }
+    public double WeightedCacheHitRatePct { get; init; }
+}
+
+public sealed record BaselineComparison
+{
+    public required string BaselineFromUtc { get; init; }
+    public required string BaselineToUtc { get; init; }
+    public required string BaselineSource { get; init; }
+    public required OverallDeltaMetrics Overall { get; init; }
+    public IReadOnlyList<AnomalyPatternDelta> AnomalyPatterns { get; init; } = [];
+    public IReadOnlyList<ModelDeltaMetrics> Models { get; init; } = [];
+    public IReadOnlyList<ToolFailureDelta> ToolFailures { get; init; } = [];
+    public IReadOnlyList<RecurringErrorDelta> RecurringToolErrors { get; init; } = [];
+    public IReadOnlyList<AssetSignalDelta> AssetSignals { get; init; } = [];
+}
+
+public sealed record OverallDeltaMetrics
+{
+    public int BaselineSessions { get; init; }
+    public int CurrentSessions { get; init; }
+    public int SessionsDelta { get; init; }
+    public double? SessionsDeltaPct { get; init; }
+    public int BaselineChatTurns { get; init; }
+    public int CurrentChatTurns { get; init; }
+    public int ChatTurnsDelta { get; init; }
+    public double BaselineAvgTurnsPerSession { get; init; }
+    public double CurrentAvgTurnsPerSession { get; init; }
+    public double AvgTurnsPerSessionDelta { get; init; }
+    public long BaselineInputTokens { get; init; }
+    public long CurrentInputTokens { get; init; }
+    public long InputTokensDelta { get; init; }
+    public double? InputTokensDeltaPct { get; init; }
+    public double BaselineAvgInputTokensPerSession { get; init; }
+    public double CurrentAvgInputTokensPerSession { get; init; }
+    public double? AvgInputTokensPerSessionDeltaPct { get; init; }
+    public double BaselineWeightedCacheHitRatePct { get; init; }
+    public double CurrentWeightedCacheHitRatePct { get; init; }
+    public double WeightedCacheHitRateDeltaPt { get; init; }
+    public int BaselineToolCalls { get; init; }
+    public int CurrentToolCalls { get; init; }
+    public int BaselineToolErrors { get; init; }
+    public int CurrentToolErrors { get; init; }
+    public double BaselineToolErrorRatePct { get; init; }
+    public double CurrentToolErrorRatePct { get; init; }
+    public double ToolErrorRateDeltaPt { get; init; }
+    public double BaselineAvgChatLatencyMs { get; init; }
+    public double CurrentAvgChatLatencyMs { get; init; }
+    public double AvgChatLatencyDeltaMs { get; init; }
+    public double BaselineFlaggedSessionRatioPct { get; init; }
+    public double CurrentFlaggedSessionRatioPct { get; init; }
+    public double FlaggedSessionRatioDeltaPt { get; init; }
+}
+
+public sealed record AnomalyPatternDelta
+{
+    public required string RuleId { get; init; }
+    public required string Category { get; init; }
+    public int BaselineSessionCount { get; init; }
+    public int CurrentSessionCount { get; init; }
+    public double BaselineRatioPct { get; init; }
+    public double CurrentRatioPct { get; init; }
+    public double RatioDeltaPt { get; init; }
+    public required string Status { get; init; } // "improved" | "regressed" | "unchanged" | "new" | "resolved"
+}
+
+public sealed record ModelDeltaMetrics
+{
+    public required string Model { get; init; }
+    public required string Tier { get; init; }
+    public int BaselineChatTurns { get; init; }
+    public int CurrentChatTurns { get; init; }
+    public long BaselineInputTokens { get; init; }
+    public long CurrentInputTokens { get; init; }
+    public double? InputTokensDeltaPct { get; init; }
+    public double BaselineWeightedCacheHitRatePct { get; init; }
+    public double CurrentWeightedCacheHitRatePct { get; init; }
+    public double WeightedCacheHitRateDeltaPt { get; init; }
+}
+
+public sealed record ToolFailureDelta
+{
+    public required string ToolName { get; init; }
+    public required string Category { get; init; }
+    public int BaselineErrors { get; init; }
+    public int CurrentErrors { get; init; }
+    public double BaselineErrorRatePct { get; init; }
+    public double CurrentErrorRatePct { get; init; }
+    public double ErrorRateDeltaPt { get; init; }
+    public required string Status { get; init; } // "worsened" | "persistent" | "improved" | "new" | "resolved"
+}
+
+public sealed record RecurringErrorDelta
+{
+    public required string ToolName { get; init; }
+    public required string Category { get; init; }
+    public required string ErrorSignature { get; init; }
+    public int BaselineOccurrences { get; init; }
+    public int CurrentOccurrences { get; init; }
+    public int BaselineAffectedSessions { get; init; }
+    public int CurrentAffectedSessions { get; init; }
+    public required string Status { get; init; } // "worsened" | "persistent" | "improved" | "new" | "resolved"
+}
+
+public sealed record AssetSignalDelta
+{
+    public required string Identifier { get; init; }
+    public required string SignalKind { get; init; }
+    public int BaselineInvocations { get; init; }
+    public int CurrentInvocations { get; init; }
+    public int BaselineSessions { get; init; }
+    public int CurrentSessions { get; init; }
+    public required string Status { get; init; } // "increased" | "decreased" | "unchanged" | "new" | "dropped"
 }

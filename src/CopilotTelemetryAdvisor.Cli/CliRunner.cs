@@ -162,7 +162,7 @@ public static class CliRunner
     {
         var parsed = ParseOptions(
             args,
-            valueFlags: ["--db", "--out-dir", "--days", "--from", "--to", "--top-percent", "--html-out", "--advice"],
+            valueFlags: ["--db", "--out-dir", "--days", "--from", "--to", "--top-percent", "--baseline", "--html-out", "--advice"],
             switchFlags: ["--no-advice"]);
         if (parsed.HelpRequested)
         {
@@ -172,12 +172,15 @@ public static class CliRunner
 
         var dbPath = ResolvePath(parsed.GetValue("--db") ?? options.Storage.DbPath, baseDir);
         var outDir = ResolvePath(parsed.GetValue("--out-dir") ?? options.Storage.OutputDir, baseDir);
+        var baselineFlag = parsed.GetValue("--baseline");
         var htmlOutFlag = parsed.GetValue("--html-out");
         var adviceFlag = parsed.GetValue("--advice");
         var noAdvice = parsed.HasSwitch("--no-advice");
 
         if (!string.IsNullOrWhiteSpace(adviceFlag) && noAdvice)
             throw new ArgumentException("Cannot specify both --advice and --no-advice.");
+
+        ValidateExplicitBaselinePathIfFile(baselineFlag, baseDir);
 
         if (parsed.GetValue("--top-percent") is string topPctStr)
         {
@@ -189,7 +192,7 @@ public static class CliRunner
         var (fromUtc, toUtc) = ResolvePeriod(parsed.GetValue("--days"), parsed.GetValue("--from"), parsed.GetValue("--to"));
         var explicitAdvicePath = ResolveAdviceMarkdownPath(adviceFlag, noAdvice, outDir, baseDir, autoDiscover: !string.IsNullOrWhiteSpace(htmlOutFlag));
 
-        await ExecuteAnalyzeAsync(dbPath, outDir, fromUtc, toUtc, options, stdout, cancellationToken);
+        await ExecuteAnalyzeAsync(dbPath, outDir, fromUtc, toUtc, baselineFlag, baseDir, options, stdout, cancellationToken);
 
         if (!string.IsNullOrWhiteSpace(htmlOutFlag))
         {
@@ -209,13 +212,32 @@ public static class CliRunner
         string outDir,
         DateTimeOffset fromUtc,
         DateTimeOffset toUtc,
+        string? baselineFlag,
+        string baseDir,
         AdvisorOptions options,
         TextWriter stdout,
         CancellationToken cancellationToken)
     {
         var repo = new TelemetryRepository(dbPath);
         var analyzer = new SessionAnalyzer(repo, options.Analysis);
-        var report = await analyzer.AnalyzePeriodAsync(fromUtc, toUtc, cancellationToken);
+        AnalysisReport report;
+
+        if (string.IsNullOrWhiteSpace(baselineFlag))
+        {
+            report = await analyzer.AnalyzePeriodAsync(fromUtc, toUtc, cancellationToken);
+        }
+        else if (IsAutoBaselineSpec(baselineFlag, baseDir))
+        {
+            report = await analyzer.AnalyzePeriodWithPreviousBaselineAsync(fromUtc, toUtc, cancellationToken);
+        }
+        else
+        {
+            var baselinePath = ResolvePath(baselineFlag, baseDir);
+            var baselineReport = await LoadAndValidateAnalysisReportAsync(baselinePath, cancellationToken);
+            var current = await analyzer.AnalyzePeriodAsync(fromUtc, toUtc, cancellationToken);
+            var comparison = BaselineComparator.Compare(current, baselineReport, Path.GetFileName(baselinePath));
+            report = current with { BaselineComparison = comparison };
+        }
 
         Directory.CreateDirectory(outDir);
 
@@ -242,6 +264,18 @@ public static class CliRunner
             await stdout.WriteLineAsync(string.Create(inv, $"Avg Chat Latency         : {report.Overall.AvgChatLatencyMs:F0} ms"));
         }
         await stdout.WriteLineAsync(string.Create(inv, $"Flagged / Selected       : {report.Selection.FlaggedSessions} / {report.Selection.SelectedSessions} (top {report.Selection.ConfiguredTopPercent:F1}%)"));
+        if (report.CrossSession is { } cs)
+        {
+            await stdout.WriteLineAsync(string.Create(inv,
+                $"Cross-Session Signals    : recurring_errors={cs.RecurringToolErrors.Count}, observed_assets={cs.ObservedAssetSignals.Count}"));
+        }
+        if (report.BaselineComparison is { } bc)
+        {
+            var d = bc.Overall;
+            int persistentErrs = bc.RecurringToolErrors.Count(e => e.Status is "worsened" or "persistent");
+            await stdout.WriteLineAsync(string.Create(inv,
+                $"Baseline Comparison      : {bc.BaselineFromUtc} -> {bc.BaselineToUtc} ({bc.BaselineSource}) | cache {(d.WeightedCacheHitRateDeltaPt > 0 ? "+" : "")}{d.WeightedCacheHitRateDeltaPt:F2}pt, tool_err {(d.ToolErrorRateDeltaPt > 0 ? "+" : "")}{d.ToolErrorRateDeltaPt:F2}pt, persistent_errs={persistentErrs}"));
+        }
         await stdout.WriteLineAsync($"JSON Report              : {jsonPath}");
         await stdout.WriteLineAsync($"Markdown Summary         : {mdPath}");
 
@@ -259,8 +293,8 @@ public static class CliRunner
     {
         var parsed = ParseOptions(
             args,
-            valueFlags: ["--input", "--repo", "--out", "--out-dir", "--provider", "--model", "--max-prompt-chars"],
-            switchFlags: ["--dry-run-prompt"]);
+            valueFlags: ["--input", "--baseline", "--repo", "--out", "--out-dir", "--provider", "--model", "--max-prompt-chars", "--advice-mode"],
+            switchFlags: ["--dry-run-prompt", "--two-stage"]);
         if (parsed.HelpRequested)
         {
             PrintUsage(stdout);
@@ -269,6 +303,7 @@ public static class CliRunner
 
         var outDir = ResolvePath(parsed.GetValue("--out-dir") ?? options.Storage.OutputDir, baseDir);
         var inputPath = ResolveAnalysisInputPath(parsed.GetValue("--input"), outDir, baseDir);
+        var baselineFlag = parsed.GetValue("--baseline");
         var repoDir = parsed.GetValue("--repo") is string explicitRepo
             ? ResolvePath(explicitRepo, baseDir)
             : baseDir;
@@ -278,9 +313,12 @@ public static class CliRunner
         var dryRunPrompt = parsed.HasSwitch("--dry-run-prompt");
 
         ApplyAdviceOverrides(parsed, options);
+        ValidateExplicitBaselinePathIfFile(baselineFlag, baseDir);
 
         await ExecuteAdviseAsync(
             inputPath,
+            baselineFlag,
+            baseDir,
             repoDir,
             outDir,
             explicitOut,
@@ -308,10 +346,32 @@ public static class CliRunner
         {
             options.Advice.MaxPromptChars = ParsePositiveInt(maxCharsStr, options.Advice.MaxPromptChars, "--max-prompt-chars");
         }
+
+        bool hasTwoStageSwitch = parsed.HasSwitch("--two-stage");
+        var explicitMode = parsed.GetValue("--advice-mode");
+        if (!string.IsNullOrWhiteSpace(explicitMode))
+        {
+            var normalized = ImprovementAdvisorService.NormalizeMode(explicitMode);
+            if (hasTwoStageSwitch && normalized != ImprovementAdvisorService.ModeTwoStage)
+            {
+                throw new ArgumentException("Cannot specify --two-stage together with --advice-mode SingleStage.");
+            }
+            options.Advice.Mode = normalized;
+        }
+        else if (hasTwoStageSwitch)
+        {
+            options.Advice.Mode = ImprovementAdvisorService.ModeTwoStage;
+        }
+        else
+        {
+            options.Advice.Mode = ImprovementAdvisorService.NormalizeMode(options.Advice.Mode);
+        }
     }
 
     private static async Task<string?> ExecuteAdviseAsync(
         string inputPath,
+        string? baselineFlag,
+        string baseDir,
         string repoDir,
         string outDir,
         string? explicitOutPath,
@@ -322,10 +382,9 @@ public static class CliRunner
         Func<AdviceOptions, ResolvedChatClient>? chatClientFactory,
         CancellationToken cancellationToken)
     {
-        var jsonText = await File.ReadAllTextAsync(inputPath, Encoding.UTF8, cancellationToken);
-        var report = JsonSerializer.Deserialize<AnalysisReport>(jsonText, JsonOptions)
-            ?? throw new InvalidOperationException($"Failed to deserialize AnalysisReport JSON: {inputPath}");
-        ValidateAnalysisReport(report, inputPath);
+        var report = await LoadAndValidateAnalysisReportAsync(inputPath, cancellationToken);
+        var (baselineReport, baselineSource) = await ResolveAdviseBaselineAsync(
+            baselineFlag, inputPath, outDir, baseDir, stderr, cancellationToken);
 
         var inv = CultureInfo.InvariantCulture;
         var stamp = DateTimeOffset.UtcNow.ToString("yyyyMMdd-HHmmss", inv);
@@ -333,47 +392,42 @@ public static class CliRunner
         if (dryRunPrompt)
         {
             var previewService = new ImprovementAdvisorService(chatClient: null, options.Advice);
-            var (prompt, assets) = await previewService.PreparePromptAsync(report, repoDir, cancellationToken);
+            var prepared = await previewService.PrepareExecutionAsync(
+                report, repoDir, baselineReport, baselineSource, cancellationToken);
 
             var previewPath = explicitOutPath ?? Path.Combine(outDir, $"prompt-preview-{stamp}.md");
             var previewDir = Path.GetDirectoryName(previewPath);
             if (!string.IsNullOrEmpty(previewDir)) Directory.CreateDirectory(previewDir);
 
-            var sysFence = TextSafety.ComputeMarkdownFence(prompt.SystemPrompt, minBackticks: 3);
-            var userFence = TextSafety.ComputeMarkdownFence(prompt.UserPrompt, minBackticks: 4);
-            var previewBody = string.Create(inv, $"""
-                # Advise Prompt Preview (Dry Run)
-
-                - Input JSON      : `{inputPath}`
-                - Target Repo     : `{repoDir}`
-                - Scanned Assets  : {assets.Count}
-                - Sessions in Prompt: {prompt.IncludedSessionsCount}
-                - Total Chars     : {prompt.TotalChars:N0} (Est. ~{prompt.EstimatedTokens:N0} tokens)
-                - Truncated       : {prompt.WasTruncated}
-
-                ---
-
-                ## SYSTEM PROMPT
-
-                {sysFence}text
-                {prompt.SystemPrompt}
-                {sysFence}
-
-                ## USER PROMPT
-
-                {userFence}markdown
-                {prompt.UserPrompt}
-                {userFence}
-                """);
+            var previewBody = FormatPromptPreviewMarkdown(inputPath, repoDir, prepared, inv);
             await File.WriteAllTextAsync(previewPath, previewBody, new UTF8Encoding(false), cancellationToken);
 
             await stdout.WriteLineAsync("=== Advise Prompt Preview (Dry Run) ===");
             await stdout.WriteLineAsync($"Input Analysis JSON : {inputPath}");
+            await stdout.WriteLineAsync($"Execution Mode      : {prepared.ExecutionMode}");
+            if (prepared.BaselineComparison is { } bc)
+            {
+                await stdout.WriteLineAsync($"Baseline            : {bc.BaselineFromUtc} -> {bc.BaselineToUtc} ({bc.BaselineSource})");
+            }
             await stdout.WriteLineAsync($"Target Repository   : {repoDir}");
-            await stdout.WriteLineAsync($"Scanned Assets      : {assets.Count}");
-            await stdout.WriteLineAsync($"Included Sessions   : {prompt.IncludedSessionsCount}");
-            await stdout.WriteLineAsync(string.Create(inv, $"Prompt Size         : {prompt.TotalChars:N0} chars (est. ~{prompt.EstimatedTokens:N0} tokens)"));
-            await stdout.WriteLineAsync($"Truncated           : {prompt.WasTruncated}");
+            await stdout.WriteLineAsync($"Scanned Assets      : {prepared.Assets.Count}");
+            await stdout.WriteLineAsync(string.Create(inv,
+                $"Asset Diagnostics   : bloat={prepared.AssetDiagnostics.BloatFindings.Count}, overlaps={prepared.AssetDiagnostics.OverlapFindings.Count}, dormant_skills={prepared.AssetDiagnostics.DormantAssets.Count}, structure_warns={prepared.AssetDiagnostics.StructureWarnings.Count}"));
+
+            if (prepared.Stage2PreviewPrompt is { } s2Preview)
+            {
+                await stdout.WriteLineAsync($"Included Sessions   : {s2Preview.IncludedSessionsCount} (Stage 2)");
+                await stdout.WriteLineAsync(string.Create(inv,
+                    $"Stage 1 Prompt Size : {prepared.PrimaryPrompt.TotalChars:N0} chars (est. ~{prepared.PrimaryPrompt.EstimatedTokens:N0} tokens, truncated={prepared.PrimaryPrompt.WasTruncated})"));
+                await stdout.WriteLineAsync(string.Create(inv,
+                    $"Stage 2 Prompt Size : {s2Preview.TotalChars:N0} chars (est. ~{s2Preview.EstimatedTokens:N0} tokens, truncated={s2Preview.WasTruncated})"));
+            }
+            else
+            {
+                await stdout.WriteLineAsync($"Included Sessions   : {prepared.PrimaryPrompt.IncludedSessionsCount}");
+                await stdout.WriteLineAsync(string.Create(inv, $"Prompt Size         : {prepared.PrimaryPrompt.TotalChars:N0} chars (est. ~{prepared.PrimaryPrompt.EstimatedTokens:N0} tokens)"));
+                await stdout.WriteLineAsync($"Truncated           : {prepared.PrimaryPrompt.WasTruncated}");
+            }
             await stdout.WriteLineAsync($"Preview Written To  : {previewPath}");
             return null;
         }
@@ -390,6 +444,8 @@ public static class CliRunner
             repoDir,
             resolved.ProviderName,
             resolved.ModelName,
+            baselineReport,
+            baselineSource,
             cancellationToken);
 
         var outPath = explicitOutPath ?? Path.Combine(outDir, $"advice-{stamp}.md");
@@ -400,10 +456,30 @@ public static class CliRunner
 
         await stdout.WriteLineAsync("=== AI Improvement Advice Generated ===");
         await stdout.WriteLineAsync($"Input Analysis JSON : {inputPath}");
+        await stdout.WriteLineAsync($"Execution Mode      : {result.ExecutionMode}");
+        if (result.BaselineComparison is { } resBc)
+        {
+            await stdout.WriteLineAsync($"Baseline            : {resBc.BaselineFromUtc} -> {resBc.BaselineToUtc} ({resBc.BaselineSource})");
+        }
         await stdout.WriteLineAsync($"Target Repository   : {repoDir}");
         await stdout.WriteLineAsync($"Scanned Assets      : {result.ScannedAssets.Count}");
+        if (result.AssetDiagnostics is { } diag)
+        {
+            await stdout.WriteLineAsync(string.Create(inv,
+                $"Asset Diagnostics   : bloat={diag.BloatFindings.Count}, overlaps={diag.OverlapFindings.Count}, dormant_skills={diag.DormantAssets.Count}"));
+        }
         await stdout.WriteLineAsync($"Provider / Model    : {result.ProviderName} / {result.ModelName}");
-        await stdout.WriteLineAsync(string.Create(inv, $"Prompt Size         : {result.PromptInfo.TotalChars:N0} chars (est. ~{result.PromptInfo.EstimatedTokens:N0} tokens)"));
+        if (result.Stage2PromptInfo is { } s2Info)
+        {
+            await stdout.WriteLineAsync(string.Create(inv,
+                $"Stage 1 Prompt Size : {result.PromptInfo.TotalChars:N0} chars (est. ~{result.PromptInfo.EstimatedTokens:N0} tokens)"));
+            await stdout.WriteLineAsync(string.Create(inv,
+                $"Stage 2 Prompt Size : {s2Info.TotalChars:N0} chars (est. ~{s2Info.EstimatedTokens:N0} tokens)"));
+        }
+        else
+        {
+            await stdout.WriteLineAsync(string.Create(inv, $"Prompt Size         : {result.PromptInfo.TotalChars:N0} chars (est. ~{result.PromptInfo.EstimatedTokens:N0} tokens)"));
+        }
         if (result.LlmInputTokens.HasValue || result.LlmOutputTokens.HasValue)
         {
             var inStr = result.LlmInputTokens.HasValue ? result.LlmInputTokens.Value.ToString("N0", inv) : "-";
@@ -412,6 +488,153 @@ public static class CliRunner
         }
         await stdout.WriteLineAsync($"Advice Report       : {outPath}");
         return outPath;
+    }
+
+    private static string FormatPromptPreviewMarkdown(
+        string inputPath,
+        string repoDir,
+        PreparedAdviceExecution prepared,
+        CultureInfo inv)
+    {
+        var sb = new StringBuilder();
+        var diag = prepared.AssetDiagnostics;
+
+        sb.AppendLine("# Advise Prompt Preview (Dry Run)");
+        sb.AppendLine();
+        sb.AppendLine($"- Input JSON       : `{inputPath}`");
+        sb.AppendLine($"- Execution Mode   : `{prepared.ExecutionMode}`");
+        if (prepared.BaselineComparison is { } bc)
+        {
+            sb.AppendLine($"- Baseline         : `{bc.BaselineFromUtc}` .. `{bc.BaselineToUtc}` ({bc.BaselineSource})");
+        }
+        sb.AppendLine($"- Target Repo      : `{repoDir}`");
+        sb.AppendLine($"- Scanned Assets   : {prepared.Assets.Count}");
+        sb.AppendLine(string.Create(inv,
+            $"- Asset Diagnostics: bloat={diag.BloatFindings.Count}, overlaps={diag.OverlapFindings.Count}, dormant_skills={diag.DormantAssets.Count}, structure_warns={diag.StructureWarnings.Count}"));
+
+        if (prepared.Stage2PreviewPrompt is { } s2)
+        {
+            sb.AppendLine(string.Create(inv, $"- Stage 1 Chars    : {prepared.PrimaryPrompt.TotalChars:N0} (Est. ~{prepared.PrimaryPrompt.EstimatedTokens:N0} tokens, Truncated={prepared.PrimaryPrompt.WasTruncated})"));
+            sb.AppendLine(string.Create(inv, $"- Stage 2 Chars    : {s2.TotalChars:N0} (Est. ~{s2.EstimatedTokens:N0} tokens, Sessions={s2.IncludedSessionsCount}, Truncated={s2.WasTruncated})"));
+            sb.AppendLine();
+            sb.AppendLine("---");
+            sb.AppendLine();
+            AppendSinglePreviewBlock(sb, "STAGE 1: ASSET AUDIT", prepared.PrimaryPrompt);
+            sb.AppendLine();
+            sb.AppendLine("---");
+            sb.AppendLine();
+            AppendSinglePreviewBlock(sb, "STAGE 2: ISSUE REMEDIATION (PREVIEW)", s2);
+        }
+        else
+        {
+            var prompt = prepared.PrimaryPrompt;
+            sb.AppendLine($"- Sessions in Prompt: {prompt.IncludedSessionsCount}");
+            sb.AppendLine(string.Create(inv, $"- Total Chars      : {prompt.TotalChars:N0} (Est. ~{prompt.EstimatedTokens:N0} tokens)"));
+            sb.AppendLine($"- Truncated        : {prompt.WasTruncated}");
+            sb.AppendLine();
+            sb.AppendLine("---");
+            sb.AppendLine();
+            AppendSinglePreviewBlock(sb, labelPrefix: null, prompt);
+        }
+
+        return sb.ToString();
+    }
+
+    private static void AppendSinglePreviewBlock(StringBuilder sb, string? labelPrefix, BuiltAdvicePrompt prompt)
+    {
+        var sysFence = TextSafety.ComputeMarkdownFence(prompt.SystemPrompt, minBackticks: 3);
+        var userFence = TextSafety.ComputeMarkdownFence(prompt.UserPrompt, minBackticks: 4);
+        var prefix = string.IsNullOrEmpty(labelPrefix) ? string.Empty : $"{labelPrefix} - ";
+
+        sb.AppendLine($"## {prefix}SYSTEM PROMPT");
+        sb.AppendLine();
+        sb.Append(sysFence).AppendLine("text");
+        sb.AppendLine(prompt.SystemPrompt);
+        sb.AppendLine(sysFence);
+        sb.AppendLine();
+        sb.AppendLine($"## {prefix}USER PROMPT");
+        sb.AppendLine();
+        sb.Append(userFence).AppendLine("markdown");
+        sb.AppendLine(prompt.UserPrompt);
+        sb.AppendLine(userFence);
+    }
+
+    private static bool IsAutoBaselineSpec(string baselineFlag, string baseDir)
+    {
+        var trimmed = baselineFlag.Trim();
+        if (!trimmed.Equals("auto", StringComparison.OrdinalIgnoreCase) &&
+            !trimmed.Equals("previous", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        // If a literal file named "auto" or "previous" exists, treat it as a file path instead
+        var candidate = ResolvePath(trimmed, baseDir);
+        return !File.Exists(candidate);
+    }
+
+    private static void ValidateExplicitBaselinePathIfFile(string? baselineFlag, string baseDir)
+    {
+        if (string.IsNullOrWhiteSpace(baselineFlag) || IsAutoBaselineSpec(baselineFlag, baseDir))
+            return;
+
+        var full = ResolvePath(baselineFlag, baseDir);
+        if (!File.Exists(full))
+            throw new FileNotFoundException($"Baseline analysis JSON file not found: {full}", full);
+    }
+
+    private static async Task<AnalysisReport> LoadAndValidateAnalysisReportAsync(string path, CancellationToken cancellationToken)
+    {
+        var jsonText = await File.ReadAllTextAsync(path, Encoding.UTF8, cancellationToken);
+        var report = JsonSerializer.Deserialize<AnalysisReport>(jsonText, JsonOptions)
+            ?? throw new InvalidOperationException($"Failed to deserialize AnalysisReport JSON: {path}");
+        ValidateAnalysisReport(report, path);
+        return report;
+    }
+
+    private static async Task<(AnalysisReport? BaselineReport, string? BaselineSource)> ResolveAdviseBaselineAsync(
+        string? baselineFlag,
+        string inputPath,
+        string fullOutDir,
+        string baseDir,
+        TextWriter stderr,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(baselineFlag))
+            return (null, null);
+
+        if (IsAutoBaselineSpec(baselineFlag, baseDir))
+        {
+            if (!Directory.Exists(fullOutDir))
+            {
+                await stderr.WriteLineAsync($"[WARN] --baseline auto requested, but output directory does not exist: {fullOutDir}");
+                return (null, null);
+            }
+
+            var normalizedInput = Path.GetFullPath(inputPath);
+            var previous = Directory.EnumerateFiles(fullOutDir, "analysis-*.json", SearchOption.TopDirectoryOnly)
+                .Select(p => new FileInfo(p))
+                .Where(fi => !string.Equals(fi.FullName, normalizedInput, StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(fi => fi.LastWriteTimeUtc)
+                .ThenByDescending(fi => fi.Name, StringComparer.OrdinalIgnoreCase)
+                .FirstOrDefault();
+
+            if (previous is null)
+            {
+                await stderr.WriteLineAsync($"[WARN] --baseline auto requested, but no earlier analysis-*.json file was found in '{fullOutDir}'. Continuing without baseline comparison.");
+                return (null, null);
+            }
+
+            var loadedPrev = await LoadAndValidateAnalysisReportAsync(previous.FullName, cancellationToken);
+            return (loadedPrev, previous.Name);
+        }
+
+        var baselinePath = ResolvePath(baselineFlag, baseDir);
+        if (!File.Exists(baselinePath))
+            throw new FileNotFoundException($"Baseline analysis JSON file not found: {baselinePath}", baselinePath);
+
+        var loaded = await LoadAndValidateAnalysisReportAsync(baselinePath, cancellationToken);
+        return (loaded, Path.GetFileName(baselinePath));
     }
 
     private static async Task<int> RunWeeklyAsync(
@@ -426,11 +649,11 @@ public static class CliRunner
         var parsed = ParseOptions(
             args,
             valueFlags: [
-                "--raw-dir", "--db", "--out-dir", "--days", "--from", "--to", "--top-percent",
-                "--repo", "--out", "--provider", "--model", "--max-prompt-chars", "--retention-days",
+                "--raw-dir", "--db", "--out-dir", "--days", "--from", "--to", "--top-percent", "--baseline",
+                "--repo", "--out", "--provider", "--model", "--max-prompt-chars", "--advice-mode", "--retention-days",
                 "--html-out", "--advice"
             ],
-            switchFlags: ["--purge-expired", "--vacuum", "--dry-run-prompt", "--skip-advise", "--no-advice"]);
+            switchFlags: ["--purge-expired", "--vacuum", "--dry-run-prompt", "--skip-advise", "--no-advice", "--two-stage"]);
         if (parsed.HelpRequested)
         {
             PrintUsage(stdout);
@@ -441,6 +664,7 @@ public static class CliRunner
         var rawDir = ResolvePath(parsed.GetValue("--raw-dir") ?? options.Storage.RawDir, baseDir);
         var dbPath = ResolvePath(parsed.GetValue("--db") ?? options.Storage.DbPath, baseDir);
         var outDir = ResolvePath(parsed.GetValue("--out-dir") ?? options.Storage.OutputDir, baseDir);
+        var baselineFlag = parsed.GetValue("--baseline");
         var repoDir = parsed.GetValue("--repo") is string explicitRepo
             ? ResolvePath(explicitRepo, baseDir)
             : baseDir;
@@ -459,6 +683,8 @@ public static class CliRunner
 
         if (!string.IsNullOrWhiteSpace(adviceFlag) && noAdvice)
             throw new ArgumentException("Cannot specify both --advice and --no-advice.");
+
+        ValidateExplicitBaselinePathIfFile(baselineFlag, baseDir);
 
         if (!string.IsNullOrWhiteSpace(adviceFlag))
         {
@@ -500,7 +726,7 @@ public static class CliRunner
         await stdout.WriteLineAsync();
 
         await stdout.WriteLineAsync("[2/3] Running analyze...");
-        var (_, jsonPath, _) = await ExecuteAnalyzeAsync(dbPath, outDir, fromUtc, toUtc, options, stdout, cancellationToken);
+        var (_, jsonPath, _) = await ExecuteAnalyzeAsync(dbPath, outDir, fromUtc, toUtc, baselineFlag, baseDir, options, stdout, cancellationToken);
         await stdout.WriteLineAsync();
 
         string? generatedAdvicePath = null;
@@ -511,8 +737,11 @@ public static class CliRunner
         else
         {
             await stdout.WriteLineAsync(dryRunPrompt ? "[3/3] Building advice prompt preview (--dry-run-prompt)..." : "[3/3] Generating AI improvement advice...");
+            // Baseline comparison (if requested via --baseline) is already embedded in jsonPath from step [2/3]
             generatedAdvicePath = await ExecuteAdviseAsync(
                 jsonPath,
+                baselineFlag: null,
+                baseDir,
                 repoDir,
                 outDir,
                 explicitOut,
@@ -661,7 +890,7 @@ public static class CliRunner
     {
         var parsed = ParseOptions(
             args,
-            valueFlags: ["--db", "--port", "--host", "--reports-dir"],
+            valueFlags: ["--db", "--port", "--host", "--reports-dir", "--tls-cert", "--tls-key", "--tls-min-version"],
             switchFlags: ["--open"]);
         if (parsed.HelpRequested)
         {
@@ -682,6 +911,26 @@ public static class CliRunner
                 throw new ArgumentException("--port must be an integer between 1 and 65535.");
         }
 
+        var tlsCertFlag = parsed.GetValue("--tls-cert");
+        var tlsKeyFlag = parsed.GetValue("--tls-key");
+        var tlsMinVersion = parsed.GetValue("--tls-min-version")?.Trim();
+        if (string.IsNullOrEmpty(tlsMinVersion))
+            tlsMinVersion = "1.3";
+
+        _ = TelemetryWebHost.ResolveSslProtocols(tlsMinVersion);
+
+        bool hasCert = !string.IsNullOrWhiteSpace(tlsCertFlag);
+        bool hasKey = !string.IsNullOrWhiteSpace(tlsKeyFlag);
+        if (hasCert != hasKey)
+            throw new ArgumentException("Both --tls-cert and --tls-key must be specified together to enable HTTPS.");
+
+        string? tlsCertPath = hasCert ? ResolvePath(tlsCertFlag!, baseDir) : null;
+        string? tlsKeyPath = hasKey ? ResolvePath(tlsKeyFlag!, baseDir) : null;
+        if (tlsCertPath is not null && !File.Exists(tlsCertPath))
+            throw new FileNotFoundException($"TLS certificate file not found: {tlsCertPath}", tlsCertPath);
+        if (tlsKeyPath is not null && !File.Exists(tlsKeyPath))
+            throw new FileNotFoundException($"TLS private key file not found: {tlsKeyPath}", tlsKeyPath);
+
         var openBrowser = parsed.HasSwitch("--open");
 
         var webOptions = new WebServerOptions
@@ -691,6 +940,9 @@ public static class CliRunner
             Host = host,
             Port = port,
             OpenBrowser = openBrowser,
+            TlsCertPath = tlsCertPath,
+            TlsKeyPath = tlsKeyPath,
+            TlsMinVersion = tlsMinVersion,
             AnalysisOptions = options.Analysis
         };
 
@@ -1071,32 +1323,36 @@ public static class CliRunner
                           --retention-days <N>    Retention days when --purge-expired is set (default: 90)
                           --vacuum                Run WAL checkpoint + VACUUM after auto-purge
 
-              analyze   Aggregate chat-span metrics & extract top inefficient sessions (JSON + Markdown)
+              analyze   Aggregate chat-span metrics, cross-session signals & extract top inefficient sessions (JSON + Markdown)
                         Options:
                           --days <N>              Lookback window in days (default: 7; also works with --from or --to)
                           --from <yyyy-MM-dd|ISO> Start UTC timestamp (inclusive)
                           --to <yyyy-MM-dd|ISO>   End UTC timestamp (exclusive; date-only includes that full day)
                           --top-percent <P>       Top percentage of sessions to extract (default: 10.0)
+                          --baseline <path|auto>  Compare against prior analysis-*.json or previous equal DB window ('auto')
                           --db <path>             SQLite DB path
                           --out-dir <dir>         Output directory for JSON/Markdown reports (default: ./output)
                           --html-out <path>       Also generate a privacy-safe offline single-file HTML team report
                           --advice <path>         Advice Markdown to embed when --html-out is set (default: latest)
                           --no-advice             Omit AI advice section when --html-out is set
 
-              advise    Generate AI improvement report (instructions/SKILL diffs, new skill candidates, model guide)
+              advise    Generate AI improvement report (asset audit, dead-skill & bloat cleanup, recurring error fixes, model guide)
                         Options:
                           --input <path>          Phase 2 analysis-*.json path (default: latest in --out-dir)
+                          --baseline <path|auto>  Compare against prior analysis-*.json (or previous file in --out-dir with 'auto')
                           --repo <dir>            Target repo directory to scan .github/ & SKILL.md (default: cwd)
                           --out <path>            Explicit output Markdown file path
                           --out-dir <dir>         Output directory when --out is omitted (default: ./output)
                           --provider <name>       Override LLM provider: OpenAICompatible | AzureOpenAI | CopilotCli
                           --model <name>          Override LLM model or Azure OpenAI deployment name
+                          --two-stage             Use 2-stage LLM calls (Stage 1: Asset Audit -> Stage 2: Issue Remediation)
+                          --advice-mode <mode>    Override Advice.Mode: SingleStage | TwoStage
                           --max-prompt-chars <N>  Prompt character budget cap (default: 32000)
-                          --dry-run-prompt        Save/inspect the optimized prompt without calling any LLM API
+                          --dry-run-prompt        Save/inspect optimized prompt(s) without calling any LLM API
 
               weekly    Run end-to-end pipeline in one command: ingest -> analyze -> advise (-> optional HTML report)
                         Options:
-                          Accepts ingest, analyze, and advise options plus:
+                          Accepts ingest, analyze, and advise options (including --baseline, --two-stage) plus:
                           --skip-advise           Stop after analyze without running LLM advice generation
                           --html-out <path>       Also write a privacy-safe single-file HTML report after pipeline
 
@@ -1117,6 +1373,9 @@ public static class CliRunner
                           --port <N>              TCP port to listen on (default: 5000)
                           --host <addr>           Bind address (default: 127.0.0.1; localhost-only unless overridden)
                           --reports-dir <dir>     Directory containing Markdown advice/summary reports (default: ./output)
+                          --tls-cert <pem>        Enable HTTPS with PEM server certificate (requires --tls-key)
+                          --tls-key <pem>         PEM private key for HTTPS (unencrypted; requires --tls-cert)
+                          --tls-min-version <ver> Minimum TLS version when HTTPS is enabled: 1.3 (default) | 1.2
                           --open                  Open default browser automatically after startup
 
               stats     Show SQLite database health, storage size, token totals, clients, and top models

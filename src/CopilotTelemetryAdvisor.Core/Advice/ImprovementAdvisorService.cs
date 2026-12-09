@@ -2,6 +2,7 @@ using System.ClientModel;
 using System.Globalization;
 using System.Net.Http;
 using System.Text;
+using CopilotTelemetryAdvisor.Core.Analysis;
 using CopilotTelemetryAdvisor.Core.Models;
 using CopilotTelemetryAdvisor.Core.Options;
 using Microsoft.Extensions.AI;
@@ -15,10 +16,29 @@ public sealed record AdviceGenerationResult(
     string ProviderName,
     string ModelName,
     long? LlmInputTokens,
-    long? LlmOutputTokens);
+    long? LlmOutputTokens,
+    string ExecutionMode = "SingleStage",
+    BuiltAdvicePrompt? Stage2PromptInfo = null,
+    AssetDiagnosticsReport? AssetDiagnostics = null,
+    BaselineComparison? BaselineComparison = null,
+    long? Stage1LlmInputTokens = null,
+    long? Stage1LlmOutputTokens = null,
+    long? Stage2LlmInputTokens = null,
+    long? Stage2LlmOutputTokens = null);
+
+public sealed record PreparedAdviceExecution(
+    string ExecutionMode,
+    BuiltAdvicePrompt PrimaryPrompt,
+    BuiltAdvicePrompt? Stage2PreviewPrompt,
+    IReadOnlyList<CopilotAssetFile> Assets,
+    AssetDiagnosticsReport AssetDiagnostics,
+    BaselineComparison? BaselineComparison);
 
 public sealed class ImprovementAdvisorService
 {
+    public const string ModeSingleStage = "SingleStage";
+    public const string ModeTwoStage = "TwoStage";
+
     private readonly IChatClient? _chatClient;
     private readonly AdviceOptions _options;
     private readonly Action<string>? _onWarning;
@@ -37,44 +57,212 @@ public sealed class ImprovementAdvisorService
         _promptBuilder = new AdvicePromptBuilder(_options);
     }
 
+    public static string NormalizeMode(string? rawMode)
+    {
+        if (string.IsNullOrWhiteSpace(rawMode))
+            return ModeSingleStage;
+
+        var trimmed = rawMode.Trim();
+        if (trimmed.Equals("SingleStage", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.Equals("single", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.Equals("1", StringComparison.OrdinalIgnoreCase))
+        {
+            return ModeSingleStage;
+        }
+
+        if (trimmed.Equals("TwoStage", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.Equals("two-stage", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.Equals("two", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.Equals("2", StringComparison.OrdinalIgnoreCase))
+        {
+            return ModeTwoStage;
+        }
+
+        throw new ArgumentException(
+            $"Unsupported Advice.Mode '{rawMode}'. Supported values: SingleStage, TwoStage.");
+    }
+
     public async Task<(BuiltAdvicePrompt Prompt, IReadOnlyList<CopilotAssetFile> Assets)> PreparePromptAsync(
         AnalysisReport report,
         string repositoryDir,
         CancellationToken cancellationToken = default)
     {
-        var assets = await _scanner.ScanAsync(repositoryDir, cancellationToken);
-        var prompt = _promptBuilder.Build(report, assets);
-        return (prompt, assets);
+        var prepared = await PrepareExecutionAsync(report, repositoryDir, baselineReport: null, baselineSource: null, cancellationToken);
+        return (prepared.PrimaryPrompt, prepared.Assets);
     }
+
+    public async Task<PreparedAdviceExecution> PrepareExecutionAsync(
+        AnalysisReport report,
+        string repositoryDir,
+        AnalysisReport? baselineReport = null,
+        string? baselineSource = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(report);
+
+        var mode = NormalizeMode(_options.Mode);
+        var assets = await _scanner.ScanAsync(repositoryDir, cancellationToken);
+        var diagnostics = CopilotAssetAnalyzer.Analyze(assets, report, _options.AssetAudit);
+        var baselineComparison = ResolveBaselineComparison(report, baselineReport, baselineSource);
+
+        if (mode == ModeTwoStage)
+        {
+            var stage1Prompt = _promptBuilder.BuildStage1AssetAudit(report, assets, diagnostics, baselineComparison);
+            const string stage1Placeholder =
+                "_（ドライランプレビュー: 本実行時はここに Stage 1「既存資産の整理・棚卸し」の LLM 出力が差し込まれます）_";
+            var stage2Preview = _promptBuilder.BuildStage2IssueRemediation(
+                report,
+                assets,
+                stage1Placeholder,
+                diagnostics,
+                baselineComparison);
+
+            return new PreparedAdviceExecution(
+                ExecutionMode: ModeTwoStage,
+                PrimaryPrompt: stage1Prompt,
+                Stage2PreviewPrompt: stage2Preview,
+                Assets: assets,
+                AssetDiagnostics: diagnostics,
+                BaselineComparison: baselineComparison);
+        }
+
+        var singlePrompt = _promptBuilder.BuildSingleStage(report, assets, diagnostics, baselineComparison);
+        return new PreparedAdviceExecution(
+            ExecutionMode: ModeSingleStage,
+            PrimaryPrompt: singlePrompt,
+            Stage2PreviewPrompt: null,
+            Assets: assets,
+            AssetDiagnostics: diagnostics,
+            BaselineComparison: baselineComparison);
+    }
+
+    public Task<AdviceGenerationResult> GenerateAdviceAsync(
+        AnalysisReport report,
+        string repositoryDir,
+        string providerName,
+        string modelName,
+        CancellationToken cancellationToken = default) =>
+        GenerateAdviceAsync(
+            report,
+            repositoryDir,
+            providerName,
+            modelName,
+            baselineReport: null,
+            baselineSource: null,
+            cancellationToken);
 
     public async Task<AdviceGenerationResult> GenerateAdviceAsync(
         AnalysisReport report,
         string repositoryDir,
         string providerName,
         string modelName,
+        AnalysisReport? baselineReport,
+        string? baselineSource = null,
         CancellationToken cancellationToken = default)
     {
         if (_chatClient is null)
             throw new InvalidOperationException("IChatClient must be provided when generating advice.");
 
-        var (prompt, assets) = await PreparePromptAsync(report, repositoryDir, cancellationToken);
+        var mode = NormalizeMode(_options.Mode);
+        var assets = await _scanner.ScanAsync(repositoryDir, cancellationToken);
+        var diagnostics = CopilotAssetAnalyzer.Analyze(assets, report, _options.AssetAudit);
+        var baselineComparison = ResolveBaselineComparison(report, baselineReport, baselineSource);
 
-        var messages = new List<ChatMessage>
-        {
-            new(ChatRole.System, prompt.SystemPrompt),
-            new(ChatRole.User, prompt.UserPrompt)
-        };
+        var chatOptions = BuildChatOptions();
 
-        var chatOptions = new ChatOptions
+        if (mode == ModeTwoStage)
         {
-            MaxOutputTokens = _options.MaxOutputTokens
-        };
-        if (_options.Temperature.HasValue)
-        {
-            chatOptions.Temperature = _options.Temperature.Value;
+            // Stage 1: Asset Audit & Consolidation
+            var stage1Prompt = _promptBuilder.BuildStage1AssetAudit(report, assets, diagnostics, baselineComparison);
+            var stage1Resp = await GetResponseWithRetryAsync(
+                [
+                    new(ChatRole.System, stage1Prompt.SystemPrompt),
+                    new(ChatRole.User, stage1Prompt.UserPrompt)
+                ],
+                chatOptions,
+                cancellationToken);
+
+            var stage1Body = (stage1Resp.Text ?? string.Empty).Trim();
+            if (string.IsNullOrEmpty(stage1Body))
+            {
+                stage1Body = "_Stage 1（資産整理）の LLM 応答本文が空でした。設定およびエンドポイント状態を確認してください。_";
+            }
+
+            // Stage 2: Telemetry Issue Remediation (anchored on Stage 1 output)
+            var stage2Prompt = _promptBuilder.BuildStage2IssueRemediation(
+                report,
+                assets,
+                stage1Body,
+                diagnostics,
+                baselineComparison);
+            var stage2Resp = await GetResponseWithRetryAsync(
+                [
+                    new(ChatRole.System, stage2Prompt.SystemPrompt),
+                    new(ChatRole.User, stage2Prompt.UserPrompt)
+                ],
+                chatOptions,
+                cancellationToken);
+
+            var stage2Body = (stage2Resp.Text ?? string.Empty).Trim();
+            if (string.IsNullOrEmpty(stage2Body))
+            {
+                stage2Body = "_Stage 2（課題対策）の LLM 応答本文が空でした。設定およびエンドポイント状態を確認してください。_";
+            }
+
+            long? s1In = stage1Resp.Usage?.InputTokenCount;
+            long? s1Out = stage1Resp.Usage?.OutputTokenCount;
+            long? s2In = stage2Resp.Usage?.InputTokenCount;
+            long? s2Out = stage2Resp.Usage?.OutputTokenCount;
+            long? totalIn = SumNullable(s1In, s2In);
+            long? totalOut = SumNullable(s1Out, s2Out);
+
+            var combinedBody = stage1Body + "\n\n---\n\n" + stage2Body;
+            var fullMarkdown = ComposeFinalMarkdownReport(
+                report,
+                assets,
+                diagnostics,
+                baselineComparison,
+                ModeTwoStage,
+                stage1Prompt,
+                stage2Prompt,
+                providerName,
+                modelName,
+                totalIn,
+                totalOut,
+                s1In,
+                s1Out,
+                s2In,
+                s2Out,
+                combinedBody);
+
+            return new AdviceGenerationResult(
+                MarkdownReport: fullMarkdown,
+                PromptInfo: stage1Prompt,
+                ScannedAssets: assets,
+                ProviderName: providerName,
+                ModelName: modelName,
+                LlmInputTokens: totalIn,
+                LlmOutputTokens: totalOut,
+                ExecutionMode: ModeTwoStage,
+                Stage2PromptInfo: stage2Prompt,
+                AssetDiagnostics: diagnostics,
+                BaselineComparison: baselineComparison,
+                Stage1LlmInputTokens: s1In,
+                Stage1LlmOutputTokens: s1Out,
+                Stage2LlmInputTokens: s2In,
+                Stage2LlmOutputTokens: s2Out);
         }
 
-        var response = await GetResponseWithRetryAsync(messages, chatOptions, cancellationToken);
+        // SingleStage (1 LLM call)
+        var prompt = _promptBuilder.BuildSingleStage(report, assets, diagnostics, baselineComparison);
+        var response = await GetResponseWithRetryAsync(
+            [
+                new(ChatRole.System, prompt.SystemPrompt),
+                new(ChatRole.User, prompt.UserPrompt)
+            ],
+            chatOptions,
+            cancellationToken);
+
         var llmBody = (response.Text ?? string.Empty).Trim();
         if (string.IsNullOrEmpty(llmBody))
         {
@@ -83,17 +271,65 @@ public sealed class ImprovementAdvisorService
 
         var llmIn = response.Usage?.InputTokenCount;
         var llmOut = response.Usage?.OutputTokenCount;
-        var fullMarkdown = ComposeFinalMarkdownReport(report, assets, prompt, providerName, modelName, llmIn, llmOut, llmBody);
+        var reportMarkdown = ComposeFinalMarkdownReport(
+            report,
+            assets,
+            diagnostics,
+            baselineComparison,
+            ModeSingleStage,
+            prompt,
+            stage2Prompt: null,
+            providerName,
+            modelName,
+            llmIn,
+            llmOut,
+            stage1In: null,
+            stage1Out: null,
+            stage2In: null,
+            stage2Out: null,
+            llmBody);
 
         return new AdviceGenerationResult(
-            MarkdownReport: fullMarkdown,
+            MarkdownReport: reportMarkdown,
             PromptInfo: prompt,
             ScannedAssets: assets,
             ProviderName: providerName,
             ModelName: modelName,
             LlmInputTokens: llmIn,
-            LlmOutputTokens: llmOut);
+            LlmOutputTokens: llmOut,
+            ExecutionMode: ModeSingleStage,
+            Stage2PromptInfo: null,
+            AssetDiagnostics: diagnostics,
+            BaselineComparison: baselineComparison);
     }
+
+    private ChatOptions BuildChatOptions()
+    {
+        var chatOptions = new ChatOptions
+        {
+            MaxOutputTokens = _options.MaxOutputTokens
+        };
+        if (_options.Temperature.HasValue)
+        {
+            chatOptions.Temperature = _options.Temperature.Value;
+        }
+        return chatOptions;
+    }
+
+    private static BaselineComparison? ResolveBaselineComparison(
+        AnalysisReport report,
+        AnalysisReport? baselineReport,
+        string? baselineSource)
+    {
+        if (baselineReport is not null)
+        {
+            return BaselineComparator.Compare(report, baselineReport, baselineSource);
+        }
+        return report.BaselineComparison;
+    }
+
+    private static long? SumNullable(long? a, long? b) =>
+        a.HasValue || b.HasValue ? (a ?? 0) + (b ?? 0) : null;
 
     private async Task<ChatResponse> GetResponseWithRetryAsync(
         IList<ChatMessage> messages,
@@ -195,7 +431,6 @@ public sealed class ImprovementAdvisorService
                 return true;
             }
 
-            // Status == 0 can indicate a wrapped transport error
             if (cre.Status == 0 && cre.InnerException is not null)
             {
                 return TryClassifyTransientError(cre.InnerException, callerToken, out reason, out retryAfterMs);
@@ -274,11 +509,19 @@ public sealed class ImprovementAdvisorService
     private static string ComposeFinalMarkdownReport(
         AnalysisReport report,
         IReadOnlyList<CopilotAssetFile> assets,
-        BuiltAdvicePrompt prompt,
+        AssetDiagnosticsReport diagnostics,
+        BaselineComparison? baseline,
+        string executionMode,
+        BuiltAdvicePrompt primaryPrompt,
+        BuiltAdvicePrompt? stage2Prompt,
         string providerName,
         string modelName,
         long? llmInTokens,
         long? llmOutTokens,
+        long? stage1In,
+        long? stage1Out,
+        long? stage2In,
+        long? stage2Out,
         string llmBody)
     {
         var inv = CultureInfo.InvariantCulture;
@@ -291,18 +534,49 @@ public sealed class ImprovementAdvisorService
         sb.AppendLine();
         sb.AppendLine($"- **生成日時 (UTC)**: `{nowUtc}`");
         sb.AppendLine($"- **分析対象期間 (UTC)**: `{report.FromUtc}` 〜 `{report.ToUtc}`");
-        sb.AppendLine(string.Create(inv, $"- **分析対象セッション**: 全 {report.Selection.AnalyzedSessions:N0} 件中、ルール抽出 {report.Selection.SelectedSessions:N0} 件（プロンプト投入 {prompt.IncludedSessionsCount:N0} 件）"));
+        var modeDisplay = executionMode == ModeTwoStage
+            ? "2段階分析 (`TwoStage`: Stage 1 資産整理 → Stage 2 課題対策)"
+            : "1段階分析 (`SingleStage`)";
+        sb.AppendLine($"- **分析モード**: {modeDisplay}");
+
+        int sessionsInPrompt = stage2Prompt?.IncludedSessionsCount ?? primaryPrompt.IncludedSessionsCount;
+        sb.AppendLine(string.Create(inv, $"- **分析対象セッション**: 全 {report.Selection.AnalyzedSessions:N0} 件中、ルール抽出 {report.Selection.SelectedSessions:N0} 件（プロンプト投入 {sessionsInPrompt:N0} 件）"));
         sb.AppendLine(string.Create(inv, $"- **全体加重キャッシュヒット率**: {report.Overall.WeightedCacheHitRatePct:F2}%（`chat` スパン総入力 {report.Overall.TotalInputTokens:N0} tokens）"));
+
+        if (baseline is not null)
+        {
+            var d = baseline.Overall;
+            int persistentErrCount = baseline.RecurringToolErrors.Count(e => e.Status is "worsened" or "persistent");
+            sb.AppendLine(string.Create(inv,
+                $"- **ベースライン比較**: `{baseline.BaselineFromUtc}` 〜 `{baseline.BaselineToUtc}`（キャッシュ率 {(d.WeightedCacheHitRateDeltaPt > 0 ? "+" : "")}{d.WeightedCacheHitRateDeltaPt:F2}pt / ツールエラー率 {(d.ToolErrorRateDeltaPt > 0 ? "+" : "")}{d.ToolErrorRateDeltaPt:F2}pt / 未解消再発エラー {persistentErrCount} 件）"));
+        }
+
         sb.AppendLine($"- **使用 LLM**: `{providerName}` / `{modelName}`");
         if (llmInTokens.HasValue || llmOutTokens.HasValue)
         {
             var inStr = llmInTokens.HasValue ? llmInTokens.Value.ToString("N0", inv) : "-";
             var outStr = llmOutTokens.HasValue ? llmOutTokens.Value.ToString("N0", inv) : "-";
-            sb.AppendLine($"- **分析 LLM 消費トークン**: input={inStr}, output={outStr}");
+            if (executionMode == ModeTwoStage)
+            {
+                var s1InStr = stage1In.HasValue ? stage1In.Value.ToString("N0", inv) : "-";
+                var s1OutStr = stage1Out.HasValue ? stage1Out.Value.ToString("N0", inv) : "-";
+                var s2InStr = stage2In.HasValue ? stage2In.Value.ToString("N0", inv) : "-";
+                var s2OutStr = stage2Out.HasValue ? stage2Out.Value.ToString("N0", inv) : "-";
+                sb.AppendLine($"- **分析 LLM 消費トークン**: 合計 input={inStr}, output={outStr}（Stage1: in={s1InStr}/out={s1OutStr}, Stage2: in={s2InStr}/out={s2OutStr}）");
+            }
+            else
+            {
+                sb.AppendLine($"- **分析 LLM 消費トークン**: input={inStr}, output={outStr}");
+            }
+        }
+        else if (stage2Prompt is not null)
+        {
+            sb.AppendLine(string.Create(inv,
+                $"- **投入プロンプト規模**: Stage1={primaryPrompt.TotalChars:N0} 文字 (約 {primaryPrompt.EstimatedTokens:N0} tok) / Stage2={stage2Prompt.TotalChars:N0} 文字 (約 {stage2Prompt.EstimatedTokens:N0} tok)"));
         }
         else
         {
-            sb.AppendLine(string.Create(inv, $"- **投入プロンプト規模**: {prompt.TotalChars:N0} 文字（推定約 {prompt.EstimatedTokens:N0} tokens）"));
+            sb.AppendLine(string.Create(inv, $"- **投入プロンプト規模**: {primaryPrompt.TotalChars:N0} 文字（推定約 {primaryPrompt.EstimatedTokens:N0} tokens）"));
         }
 
         string assetsSummary;
@@ -312,7 +586,7 @@ public sealed class ImprovementAdvisorService
         }
         else
         {
-            var included = assets.Take(Math.Clamp(prompt.IncludedAssetsCount, 0, assets.Count)).ToList();
+            var included = assets.Take(Math.Clamp(primaryPrompt.IncludedAssetsCount, 0, assets.Count)).ToList();
             var omittedCount = assets.Count - included.Count;
             assetsSummary = included.Count > 0
                 ? string.Join(", ", included.Select(a => $"`{a.RelativePath}`"))
@@ -324,7 +598,13 @@ public sealed class ImprovementAdvisorService
         }
         sb.AppendLine($"- **参照した指示書 / Skill ファイル**: {assetsSummary}");
 
-        if (prompt.WasTruncated)
+        if (assets.Count > 0)
+        {
+            sb.AppendLine(string.Create(inv,
+                $"- **資産静的診断サマリー**: 常時注入 {diagnostics.AlwaysLoadedAssetCount} 件 ({diagnostics.AlwaysLoadedTotalChars:N0} 文字 / 推定 {diagnostics.EstimatedAlwaysLoadedTokens:N0} tok), 肥大警告 {diagnostics.BloatFindings.Count} 件, 重複候補 {diagnostics.OverlapFindings.Count} 件, 死蔵候補 {diagnostics.DormantAssets.Count} 件, 構造不備 {diagnostics.StructureWarnings.Count} 件"));
+        }
+
+        if (primaryPrompt.WasTruncated || (stage2Prompt?.WasTruncated ?? false))
         {
             sb.AppendLine("- **注記**: プロンプトサイズ予算上限により一部コンテンツを抜粋・省略しています（`Advice.MaxPromptChars` で調整可能）。");
         }

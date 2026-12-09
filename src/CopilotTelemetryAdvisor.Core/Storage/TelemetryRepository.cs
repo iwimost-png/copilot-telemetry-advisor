@@ -54,7 +54,8 @@ public sealed record ToolCallRecord(
     string? ArgumentsExcerpt,
     string? ResultExcerpt,
     long StartTimeUnixNano,
-    string StartTimeUtc);
+    string StartTimeUtc,
+    string? AttributesJson = null);
 
 public sealed class TelemetryRepository
 {
@@ -471,12 +472,13 @@ public sealed class TelemetryRepository
         {
             cmd.CommandText = """
                 SELECT
-                    id, session_id, tool_name, tool_call_id, is_error, error_type,
-                    duration_ms, arguments_excerpt, result_excerpt,
-                    start_time_unix_nano, start_time_utc
-                FROM tool_calls
-                WHERE start_time_utc >= $from AND start_time_utc < $to
-                ORDER BY session_id ASC, start_time_unix_nano ASC;
+                    tc.id, tc.session_id, tc.tool_name, tc.tool_call_id, tc.is_error, tc.error_type,
+                    tc.duration_ms, tc.arguments_excerpt, tc.result_excerpt,
+                    tc.start_time_unix_nano, tc.start_time_utc, sp.attributes_json
+                FROM tool_calls tc
+                LEFT JOIN spans sp ON sp.id = tc.span_row_id
+                WHERE tc.start_time_utc >= $from AND tc.start_time_utc < $to
+                ORDER BY tc.session_id ASC, tc.start_time_unix_nano ASC;
                 """;
             cmd.Parameters.AddWithValue("$from", fromStr);
             cmd.Parameters.AddWithValue("$to", toStr);
@@ -502,7 +504,8 @@ public sealed class TelemetryRepository
                     ArgumentsExcerpt: reader.IsDBNull(7) ? null : reader.GetString(7),
                     ResultExcerpt: reader.IsDBNull(8) ? null : reader.GetString(8),
                     StartTimeUnixNano: reader.GetInt64(9),
-                    StartTimeUtc: reader.GetString(10)));
+                    StartTimeUtc: reader.GetString(10),
+                    AttributesJson: reader.IsDBNull(11) ? null : reader.GetString(11)));
             }
         }
 

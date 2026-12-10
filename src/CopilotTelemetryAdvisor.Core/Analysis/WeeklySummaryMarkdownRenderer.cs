@@ -136,14 +136,18 @@ public static class WeeklySummaryMarkdownRenderer
             sb.AppendLine();
         }
 
-        int inefficientSectionNum = 4;
+        int nextSectionNum = 4;
         if (report.CrossSession is { } cs)
         {
-            RenderCrossSessionSection(sb, cs, inv);
-            inefficientSectionNum = 5;
+            RenderCrossSessionSection(sb, cs, inv, nextSectionNum++);
         }
 
-        sb.AppendLine(string.Create(inv, $"## {inefficientSectionNum}. 非効率セッション抽出結果（AI 改善提案対象）"));
+        if (report.RuleAttribution is { TotalRules: > 0 } ra)
+        {
+            RenderRuleAttributionSection(sb, ra, inv, nextSectionNum++);
+        }
+
+        sb.AppendLine(string.Create(inv, $"## {nextSectionNum}. 非効率セッション抽出結果（AI 改善提案対象）"));
         sb.AppendLine();
         sb.AppendLine(string.Create(inv,
             $"分析対象 **{report.Selection.AnalyzedSessions:N0}** セッション中、ルール該当 **{report.Selection.FlaggedSessions:N0}** 件から上位 **{report.Selection.SelectedSessions:N0}** 件（設定上位 {report.Selection.ConfiguredTopPercent:F1}%）を抽出しました。"));
@@ -239,9 +243,9 @@ public static class WeeklySummaryMarkdownRenderer
         }
     }
 
-    private static void RenderCrossSessionSection(StringBuilder sb, CrossSessionSummary cs, CultureInfo inv)
+    private static void RenderCrossSessionSection(StringBuilder sb, CrossSessionSummary cs, CultureInfo inv, int sectionNum)
     {
-        sb.AppendLine("## 4. 横断分析サマリー（全セッション対象）");
+        sb.AppendLine(string.Create(inv, $"## {sectionNum}. 横断分析サマリー（全セッション対象）"));
         sb.AppendLine();
         sb.AppendLine(string.Create(inv,
             $"- **健全 vs 非効率セッション**: 健全 {cs.HealthySessions:N0} 件（平均 {cs.HealthyAvgTurns:F1} ターン / キャッシュ率 {cs.HealthyWeightedCacheHitRatePct:F1}%） vs 非効率 {cs.FlaggedSessions:N0} 件（比率 {cs.FlaggedSessionRatioPct:F1}% / 平均 {cs.FlaggedAvgTurns:F1} ターン / キャッシュ率 {cs.FlaggedWeightedCacheHitRatePct:F1}%）"));
@@ -293,6 +297,52 @@ public static class WeeklySummaryMarkdownRenderer
                 var safeId = TextSafety.FormatInlineCode(TextSafety.EscapeMarkdownTableCell(s.Identifier));
                 sb.AppendLine(string.Create(inv,
                     $"| `{s.SignalKind}` | {safeId} | {s.InvocationCount:N0} | {s.SessionCount:N0} | {s.ErrorCount:N0} |"));
+            }
+            sb.AppendLine();
+        }
+    }
+
+    private static void RenderRuleAttributionSection(StringBuilder sb, RuleAttributionReport ra, CultureInfo inv, int sectionNum)
+    {
+        sb.AppendLine(string.Create(inv, $"## {sectionNum}. 指示書・Skill の行別効き目サマリー（決定論的照合）"));
+        sb.AppendLine();
+        sb.AppendLine(string.Create(inv,
+            $"- **集計概要**: 資産ファイル {ra.ScannedAssetFiles:N0} 件 / 抽出ルール {ra.TotalRules:N0} 行（対象 {ra.AnalyzedSessions:N0} セッション） — 効いた: **{ra.FollowedRules}** / 違反: **{ra.ViolatedRules}** / 混在: **{ra.MixedRules}** / 未観測: **{ra.UnobservedRules}** / 抽象方針(LLM意味判定対象): **{ra.SemanticOnlyRules}**"));
+        sb.AppendLine();
+
+        if (ra.Assets.Count > 0)
+        {
+            sb.AppendLine("| ファイル | 配信方式 | 総ルール | 効いた | 違反・混在 | 未観測 | 抽象(LLM) |");
+            sb.AppendLine("| :--- | :--- | ---: | ---: | ---: | ---: | ---: |");
+            foreach (var a in ra.Assets)
+            {
+                var safePath = TextSafety.FormatInlineCode(TextSafety.EscapeMarkdownTableCell(a.RelativePath));
+                sb.AppendLine(string.Create(inv,
+                    $"| {safePath} | `{a.DeliveryMode}` | {a.TotalRules:N0} | {a.FollowedCount:N0} | {a.ViolatedCount + a.MixedCount:N0} | {a.UnobservedCount:N0} | {a.SemanticOnlyCount:N0} |"));
+            }
+            sb.AppendLine();
+        }
+
+        var highlighted = ra.Rules
+            .Where(r => r.Status is "violated" or "mixed" or "followed")
+            .OrderBy(r => r.Status == "violated" ? 0 : r.Status == "mixed" ? 1 : 2)
+            .ThenByDescending(r => r.ViolatedHits)
+            .ThenByDescending(r => r.FollowedHits)
+            .Take(15)
+            .ToList();
+
+        if (highlighted.Count > 0)
+        {
+            sb.AppendLine("### 効き目・違反が観測された主要ルール行");
+            sb.AppendLine();
+            sb.AppendLine("| ファイル:行 | 極性 | 機械判定 | 遵守/違反 (セッション) | ルール要約 |");
+            sb.AppendLine("| :--- | :--- | :--- | ---: | :--- |");
+            foreach (var r in highlighted)
+            {
+                var loc = TextSafety.FormatInlineCode(TextSafety.EscapeMarkdownTableCell($"{r.RelativePath}:L{r.LineNumber}"));
+                var preview = TextSafety.EscapeMarkdownTableCell(TextSafety.Truncate(r.RawLine, 95) ?? r.RawLine);
+                sb.AppendLine(string.Create(inv,
+                    $"| {loc} | `{r.Polarity}` | `{r.Status}` | {r.FollowedHits} / {r.ViolatedHits} ({r.MatchedSessionCount}s) | {preview} |"));
             }
             sb.AppendLine();
         }

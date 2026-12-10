@@ -485,14 +485,15 @@ try {
         $weeklyArgs.Add($Baseline)
     }
 
+    if (-not [string]::IsNullOrWhiteSpace($RepoDir)) {
+        $weeklyArgs.Add("--repo")
+        $weeklyArgs.Add($RepoDir)
+    }
+
     # Phase 3 options
     if ($SkipAdvise) {
         $weeklyArgs.Add("--skip-advise")
     } else {
-        if (-not [string]::IsNullOrWhiteSpace($RepoDir)) {
-            $weeklyArgs.Add("--repo")
-            $weeklyArgs.Add($RepoDir)
-        }
         if (-not [string]::IsNullOrWhiteSpace($AdviceOut)) {
             $weeklyArgs.Add("--out")
             $weeklyArgs.Add($AdviceOut)
@@ -576,6 +577,10 @@ try {
         if (-not [string]::IsNullOrWhiteSpace($OutDir)) {
             $serveArgs.Add("--reports-dir")
             $serveArgs.Add($OutDir)
+        }
+        if (-not [string]::IsNullOrWhiteSpace($RepoDir)) {
+            $serveArgs.Add("--repo")
+            $serveArgs.Add($RepoDir)
         }
         $serveArgs.Add("--host")
         $serveArgs.Add($ServeHost)

@@ -89,6 +89,7 @@ public sealed record AnalysisReport
     public required IReadOnlyList<InefficientSessionReport> InefficientSessions { get; init; }
     public CrossSessionSummary? CrossSession { get; init; }
     public BaselineComparison? BaselineComparison { get; init; }
+    public RuleAttributionReport? RuleAttribution { get; init; }
 }
 
 public sealed record OverallMetrics

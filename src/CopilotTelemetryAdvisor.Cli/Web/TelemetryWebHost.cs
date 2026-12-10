@@ -6,6 +6,8 @@ using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
+using CopilotTelemetryAdvisor.Core.Advice;
+using CopilotTelemetryAdvisor.Core.Analysis;
 using CopilotTelemetryAdvisor.Core.Models;
 using CopilotTelemetryAdvisor.Core.Options;
 using CopilotTelemetryAdvisor.Core.Reporting;
@@ -24,6 +26,7 @@ internal sealed record WebServerOptions
 {
     public required string DbPath { get; init; }
     public required string ReportsDir { get; init; }
+    public string? RepoDir { get; init; }
     public string Host { get; init; } = "127.0.0.1";
     public int Port { get; init; } = 5000;
     public bool OpenBrowser { get; init; }
@@ -31,6 +34,7 @@ internal sealed record WebServerOptions
     public string? TlsKeyPath { get; init; }
     public string TlsMinVersion { get; init; } = "1.3";
     public AnalysisOptions AnalysisOptions { get; init; } = new();
+    public AdviceOptions AdviceOptions { get; init; } = new();
 
     public bool UseHttps => !string.IsNullOrWhiteSpace(TlsCertPath) || !string.IsNullOrWhiteSpace(TlsKeyPath);
 }
@@ -49,6 +53,7 @@ internal static class TelemetryWebHost
     private static readonly JsonSerializerOptions ApiJsonOptions = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        PropertyNameCaseInsensitive = true,
         WriteIndented = false
     };
 
@@ -100,6 +105,7 @@ internal static class TelemetryWebHost
     {
         var readRepo = new TelemetryReadRepository(options.DbPath);
         var reportsStore = new MarkdownReportsStore(options.ReportsDir);
+        var assetScanner = new CopilotAssetScanner(options.AdviceOptions);
 
         X509Certificate2? serverCert = null;
         SslProtocols sslProtocols = ResolveSslProtocols(options.TlsMinVersion);
@@ -205,7 +211,26 @@ internal static class TelemetryWebHost
         app.MapGet("/api/meta", async (CancellationToken ct) =>
         {
             var meta = await readRepo.GetMetadataAsync(ct);
-            return Results.Json(meta, ApiJsonOptions);
+            bool hasRuleRepo = !string.IsNullOrWhiteSpace(options.RepoDir) && Directory.Exists(options.RepoDir);
+            string? repoLabel = hasRuleRepo
+                ? Path.GetFileName(Path.TrimEndingDirectorySeparator(Path.GetFullPath(options.RepoDir!)))
+                : null;
+
+            if (!hasRuleRepo)
+            {
+                var cached = await TryLoadCachedRuleAttributionAsync(options.ReportsDir, ct);
+                if (cached is not null)
+                {
+                    hasRuleRepo = true;
+                    repoLabel = cached.Value.Attribution.RepositoryLabel ?? cached.Value.FileName;
+                }
+            }
+
+            return Results.Json(meta with
+            {
+                HasRuleAttributionRepo = hasRuleRepo,
+                RuleAttributionRepoLabel = repoLabel
+            }, ApiJsonOptions);
         });
 
         app.MapGet("/api/overview", async (HttpRequest req, CancellationToken ct) =>
@@ -229,6 +254,88 @@ internal static class TelemetryWebHost
 
             var data = await readRepo.GetAnomaliesAsync(filter, options.AnalysisOptions, rule, sort, desc, ct);
             return Results.Json(data, ApiJsonOptions);
+        });
+
+        app.MapGet("/api/rule-attribution", async (HttpRequest req, CancellationToken ct) =>
+        {
+            if (!TryParseFilter(req.Query, out var filter, out var err))
+                return Results.BadRequest(new { error = err });
+
+            var fileFilter = req.Query["file"].FirstOrDefault()?.Trim();
+            var statusFilter = req.Query["status"].FirstOrDefault()?.Trim();
+            var polarityFilter = req.Query["polarity"].FirstOrDefault()?.Trim();
+            var queryFilter = req.Query["q"].FirstOrDefault()?.Trim();
+
+            var latestAdvice = reportsStore.ListReports()
+                .FirstOrDefault(r => string.Equals(r.Kind, "advice", StringComparison.OrdinalIgnoreCase))
+                ?.FileName;
+
+            RuleAttributionReport? attribution = null;
+            string source;
+            string? sourceDetail;
+            string? fromUtc = null;
+            string? toUtc = null;
+
+            if (!string.IsNullOrWhiteSpace(options.RepoDir) && Directory.Exists(options.RepoDir))
+            {
+                var repoLabel = Path.GetFileName(Path.TrimEndingDirectorySeparator(Path.GetFullPath(options.RepoDir)));
+                var assets = await assetScanner.ScanAsync(options.RepoDir, ct);
+                var (resolvedFrom, resolvedTo, sessions) = await readRepo.GetSessionsForRuleAttributionAsync(filter, ct);
+                attribution = RuleAttributionAnalyzer.Analyze(assets, sessions, repoLabel, options.AdviceOptions.AssetAudit);
+                source = "live-repo";
+                sourceDetail = repoLabel;
+                fromUtc = resolvedFrom;
+                toUtc = resolvedTo;
+            }
+            else
+            {
+                var cached = await TryLoadCachedRuleAttributionAsync(options.ReportsDir, ct);
+                if (cached is not null)
+                {
+                    attribution = cached.Value.Attribution;
+                    source = "cached-analysis-json";
+                    sourceDetail = cached.Value.FileName;
+                    fromUtc = cached.Value.FromUtc;
+                    toUtc = cached.Value.ToUtc;
+                }
+                else
+                {
+                    source = "unavailable";
+                    sourceDetail = "serve --repo <対象リポジトリ> を指定するか、analyze --repo <対象リポジトリ> で analysis-*.json を生成すると行別効き目分析を利用できます。";
+                }
+            }
+
+            if (attribution is null)
+            {
+                return Results.Json(new RuleAttributionApiResponse
+                {
+                    Source = source,
+                    SourceDetail = sourceDetail,
+                    FromUtc = fromUtc,
+                    ToUtc = toUtc,
+                    LatestAdviceFileName = latestAdvice
+                }, ApiJsonOptions);
+            }
+
+            var filteredRules = FilterRuleLines(attribution.Rules, fileFilter, statusFilter, polarityFilter, queryFilter);
+            return Results.Json(new RuleAttributionApiResponse
+            {
+                Source = source,
+                SourceDetail = sourceDetail,
+                FromUtc = fromUtc,
+                ToUtc = toUtc,
+                LatestAdviceFileName = latestAdvice,
+                AnalyzedSessions = attribution.AnalyzedSessions,
+                ScannedAssetFiles = attribution.ScannedAssetFiles,
+                TotalRules = attribution.TotalRules,
+                FollowedRules = attribution.FollowedRules,
+                ViolatedRules = attribution.ViolatedRules,
+                MixedRules = attribution.MixedRules,
+                UnobservedRules = attribution.UnobservedRules,
+                SemanticOnlyRules = attribution.SemanticOnlyRules,
+                Assets = attribution.Assets,
+                Rules = filteredRules
+            }, ApiJsonOptions);
         });
 
         app.MapGet("/api/traces", async (HttpRequest req, CancellationToken ct) =>
@@ -300,6 +407,86 @@ internal static class TelemetryWebHost
         return app;
     }
 
+    private static IReadOnlyList<RuleLineAttribution> FilterRuleLines(
+        IReadOnlyList<RuleLineAttribution> rules,
+        string? fileFilter,
+        string? statusFilter,
+        string? polarityFilter,
+        string? queryFilter)
+    {
+        IEnumerable<RuleLineAttribution> query = rules;
+
+        if (!string.IsNullOrWhiteSpace(fileFilter) && !fileFilter.Equals("all", StringComparison.OrdinalIgnoreCase))
+        {
+            query = query.Where(r => string.Equals(r.RelativePath, fileFilter, StringComparison.OrdinalIgnoreCase));
+        }
+
+        if (!string.IsNullOrWhiteSpace(statusFilter) && !statusFilter.Equals("all", StringComparison.OrdinalIgnoreCase))
+        {
+            if (statusFilter.Equals("issues", StringComparison.OrdinalIgnoreCase))
+            {
+                query = query.Where(r => r.Status is "violated" or "mixed");
+            }
+            else
+            {
+                query = query.Where(r => string.Equals(r.Status, statusFilter, StringComparison.OrdinalIgnoreCase));
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(polarityFilter) && !polarityFilter.Equals("all", StringComparison.OrdinalIgnoreCase))
+        {
+            query = query.Where(r => string.Equals(r.Polarity, polarityFilter, StringComparison.OrdinalIgnoreCase));
+        }
+
+        if (!string.IsNullOrWhiteSpace(queryFilter))
+        {
+            query = query.Where(r =>
+                r.RawLine.Contains(queryFilter, StringComparison.OrdinalIgnoreCase) ||
+                r.RelativePath.Contains(queryFilter, StringComparison.OrdinalIgnoreCase) ||
+                r.RuleId.Contains(queryFilter, StringComparison.OrdinalIgnoreCase) ||
+                (r.SectionHeading?.Contains(queryFilter, StringComparison.OrdinalIgnoreCase) ?? false) ||
+                (r.DiagnosticNote?.Contains(queryFilter, StringComparison.OrdinalIgnoreCase) ?? false) ||
+                r.Anchors.Any(a =>
+                    a.Value.Contains(queryFilter, StringComparison.OrdinalIgnoreCase) ||
+                    a.RequiredFlags.Any(f => f.Contains(queryFilter, StringComparison.OrdinalIgnoreCase))));
+        }
+
+        return query.ToList();
+    }
+
+    private static async Task<(RuleAttributionReport Attribution, string FileName, string? FromUtc, string? ToUtc)?> TryLoadCachedRuleAttributionAsync(
+        string reportsDir,
+        CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(reportsDir) || !Directory.Exists(reportsDir))
+            return null;
+
+        var candidates = Directory.EnumerateFiles(reportsDir, "analysis-*.json", SearchOption.TopDirectoryOnly)
+            .Select(p => new FileInfo(p))
+            .OrderByDescending(fi => fi.LastWriteTimeUtc)
+            .ThenByDescending(fi => fi.Name, StringComparer.OrdinalIgnoreCase)
+            .Take(8);
+
+        foreach (var file in candidates)
+        {
+            try
+            {
+                await using var fs = File.OpenRead(file.FullName);
+                var parsed = await JsonSerializer.DeserializeAsync<AnalysisReport>(fs, ApiJsonOptions, ct);
+                if (parsed?.RuleAttribution is { TotalRules: > 0 } ra)
+                {
+                    return (ra, file.Name, parsed.FromUtc, parsed.ToUtc);
+                }
+            }
+            catch
+            {
+                // Ignore malformed or incompatible JSON files and keep checking older snapshots
+            }
+        }
+
+        return null;
+    }
+
     public static async Task RunAsync(
         WebServerOptions options,
         TextWriter stdout,
@@ -336,6 +523,10 @@ internal static class TelemetryWebHost
         }
         await stdout.WriteLineAsync($"SQLite DB     : {Path.GetFullPath(options.DbPath)} (Mode=ReadOnly)");
         await stdout.WriteLineAsync($"Reports Dir   : {Path.GetFullPath(options.ReportsDir)}");
+        if (!string.IsNullOrWhiteSpace(options.RepoDir))
+        {
+            await stdout.WriteLineAsync($"Target Repo   : {Path.GetFullPath(options.RepoDir)}");
+        }
         await stdout.WriteLineAsync("Press Ctrl+C to stop.");
 
         if (options.OpenBrowser)

@@ -162,7 +162,7 @@ public static class CliRunner
     {
         var parsed = ParseOptions(
             args,
-            valueFlags: ["--db", "--out-dir", "--days", "--from", "--to", "--top-percent", "--baseline", "--html-out", "--advice"],
+            valueFlags: ["--db", "--out-dir", "--days", "--from", "--to", "--top-percent", "--baseline", "--repo", "--html-out", "--advice"],
             switchFlags: ["--no-advice"]);
         if (parsed.HelpRequested)
         {
@@ -173,12 +173,18 @@ public static class CliRunner
         var dbPath = ResolvePath(parsed.GetValue("--db") ?? options.Storage.DbPath, baseDir);
         var outDir = ResolvePath(parsed.GetValue("--out-dir") ?? options.Storage.OutputDir, baseDir);
         var baselineFlag = parsed.GetValue("--baseline");
+        var repoDir = parsed.GetValue("--repo") is string explicitRepo
+            ? ResolvePath(explicitRepo, baseDir)
+            : null;
         var htmlOutFlag = parsed.GetValue("--html-out");
         var adviceFlag = parsed.GetValue("--advice");
         var noAdvice = parsed.HasSwitch("--no-advice");
 
         if (!string.IsNullOrWhiteSpace(adviceFlag) && noAdvice)
             throw new ArgumentException("Cannot specify both --advice and --no-advice.");
+
+        if (repoDir is not null && !Directory.Exists(repoDir))
+            throw new DirectoryNotFoundException($"Repository directory not found: {repoDir}");
 
         ValidateExplicitBaselinePathIfFile(baselineFlag, baseDir);
 
@@ -192,12 +198,15 @@ public static class CliRunner
         var (fromUtc, toUtc) = ResolvePeriod(parsed.GetValue("--days"), parsed.GetValue("--from"), parsed.GetValue("--to"));
         var explicitAdvicePath = ResolveAdviceMarkdownPath(adviceFlag, noAdvice, outDir, baseDir, autoDiscover: !string.IsNullOrWhiteSpace(htmlOutFlag));
 
-        await ExecuteAnalyzeAsync(dbPath, outDir, fromUtc, toUtc, baselineFlag, baseDir, options, stdout, cancellationToken);
+        var (report, _, _) = await ExecuteAnalyzeAsync(dbPath, outDir, fromUtc, toUtc, baselineFlag, repoDir, baseDir, options, stdout, cancellationToken);
 
         if (!string.IsNullOrWhiteSpace(htmlOutFlag))
         {
             var htmlOutPath = ResolvePath(htmlOutFlag, baseDir);
-            await ExecuteGenerateTeamHtmlReportAsync(dbPath, htmlOutPath, fromUtc, toUtc, explicitAdvicePath, options, stdout, cancellationToken);
+            var teamRuleSummary = report.RuleAttribution is not null
+                ? RuleAttributionAnalyzer.ToTeamHtmlSummary(report.RuleAttribution)
+                : null;
+            await ExecuteGenerateTeamHtmlReportAsync(dbPath, htmlOutPath, fromUtc, toUtc, explicitAdvicePath, teamRuleSummary, options, stdout, cancellationToken);
         }
         else if (!string.IsNullOrWhiteSpace(adviceFlag) || noAdvice)
         {
@@ -213,28 +222,45 @@ public static class CliRunner
         DateTimeOffset fromUtc,
         DateTimeOffset toUtc,
         string? baselineFlag,
+        string? repoDir,
         string baseDir,
         AdvisorOptions options,
         TextWriter stdout,
         CancellationToken cancellationToken)
     {
+        IReadOnlyList<CopilotAssetFile>? scannedAssets = null;
+        string? repoLabel = null;
+        if (!string.IsNullOrWhiteSpace(repoDir) && Directory.Exists(repoDir))
+        {
+            var scanner = new CopilotAssetScanner(options.Advice);
+            scannedAssets = await scanner.ScanAsync(repoDir, cancellationToken);
+            if (scannedAssets.Count > 0)
+            {
+                repoLabel = Path.GetFileName(Path.TrimEndingDirectorySeparator(Path.GetFullPath(repoDir)));
+            }
+            else
+            {
+                scannedAssets = null;
+            }
+        }
+
         var repo = new TelemetryRepository(dbPath);
         var analyzer = new SessionAnalyzer(repo, options.Analysis);
         AnalysisReport report;
 
         if (string.IsNullOrWhiteSpace(baselineFlag))
         {
-            report = await analyzer.AnalyzePeriodAsync(fromUtc, toUtc, cancellationToken);
+            report = await analyzer.AnalyzePeriodAsync(fromUtc, toUtc, scannedAssets, repoLabel, options.Advice.AssetAudit, cancellationToken);
         }
         else if (IsAutoBaselineSpec(baselineFlag, baseDir))
         {
-            report = await analyzer.AnalyzePeriodWithPreviousBaselineAsync(fromUtc, toUtc, cancellationToken);
+            report = await analyzer.AnalyzePeriodWithPreviousBaselineAsync(fromUtc, toUtc, scannedAssets, repoLabel, options.Advice.AssetAudit, cancellationToken);
         }
         else
         {
             var baselinePath = ResolvePath(baselineFlag, baseDir);
             var baselineReport = await LoadAndValidateAnalysisReportAsync(baselinePath, cancellationToken);
-            var current = await analyzer.AnalyzePeriodAsync(fromUtc, toUtc, cancellationToken);
+            var current = await analyzer.AnalyzePeriodAsync(fromUtc, toUtc, scannedAssets, repoLabel, options.Advice.AssetAudit, cancellationToken);
             var comparison = BaselineComparator.Compare(current, baselineReport, Path.GetFileName(baselinePath));
             report = current with { BaselineComparison = comparison };
         }
@@ -269,6 +295,11 @@ public static class CliRunner
             await stdout.WriteLineAsync(string.Create(inv,
                 $"Cross-Session Signals    : recurring_errors={cs.RecurringToolErrors.Count}, observed_assets={cs.ObservedAssetSignals.Count}"));
         }
+        if (report.RuleAttribution is { TotalRules: > 0 } ra)
+        {
+            await stdout.WriteLineAsync(string.Create(inv,
+                $"Rule Attribution         : {ra.TotalRules} rules ({ra.ScannedAssetFiles} files) | followed={ra.FollowedRules}, violated={ra.ViolatedRules}, mixed={ra.MixedRules}, unobserved={ra.UnobservedRules}, semantic={ra.SemanticOnlyRules}"));
+        }
         if (report.BaselineComparison is { } bc)
         {
             var d = bc.Overall;
@@ -293,7 +324,7 @@ public static class CliRunner
     {
         var parsed = ParseOptions(
             args,
-            valueFlags: ["--input", "--baseline", "--repo", "--out", "--out-dir", "--provider", "--model", "--max-prompt-chars", "--advice-mode"],
+            valueFlags: ["--input", "--baseline", "--repo", "--db", "--out", "--out-dir", "--provider", "--model", "--max-prompt-chars", "--advice-mode"],
             switchFlags: ["--dry-run-prompt", "--two-stage"]);
         if (parsed.HelpRequested)
         {
@@ -307,6 +338,12 @@ public static class CliRunner
         var repoDir = parsed.GetValue("--repo") is string explicitRepo
             ? ResolvePath(explicitRepo, baseDir)
             : baseDir;
+        var explicitDbPath = parsed.GetValue("--db") is string dbFlag
+            ? ResolvePath(dbFlag, baseDir)
+            : null;
+        if (explicitDbPath is not null && !File.Exists(explicitDbPath))
+            throw new FileNotFoundException($"SQLite database file not found: {explicitDbPath}", explicitDbPath);
+        var defaultDbPath = ResolvePath(options.Storage.DbPath, baseDir);
         var explicitOut = parsed.GetValue("--out") is string outFlag
             ? ResolvePath(outFlag, baseDir)
             : null;
@@ -327,7 +364,10 @@ public static class CliRunner
             stdout,
             stderr,
             chatClientFactory,
-            cancellationToken);
+            cancellationToken,
+            precomputedRuleAttribution: null,
+            explicitDbPath: explicitDbPath,
+            fallbackDbPath: defaultDbPath);
         return 0;
     }
 
@@ -380,11 +420,24 @@ public static class CliRunner
         TextWriter stdout,
         TextWriter stderr,
         Func<AdviceOptions, ResolvedChatClient>? chatClientFactory,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        RuleAttributionReport? precomputedRuleAttribution = null,
+        string? explicitDbPath = null,
+        string? fallbackDbPath = null)
     {
         var report = await LoadAndValidateAnalysisReportAsync(inputPath, cancellationToken);
         var (baselineReport, baselineSource) = await ResolveAdviseBaselineAsync(
             baselineFlag, inputPath, outDir, baseDir, stderr, cancellationToken);
+
+        IReadOnlyList<SessionAnalysisData>? fullSessions = null;
+        if (precomputedRuleAttribution is null && (explicitDbPath is not null || report.RuleAttribution is null))
+        {
+            fullSessions = await TryLoadSessionsForRuleAttributionAsync(
+                report,
+                explicitDbPath,
+                fallbackDbPath,
+                cancellationToken);
+        }
 
         var inv = CultureInfo.InvariantCulture;
         var stamp = DateTimeOffset.UtcNow.ToString("yyyyMMdd-HHmmss", inv);
@@ -393,7 +446,13 @@ public static class CliRunner
         {
             var previewService = new ImprovementAdvisorService(chatClient: null, options.Advice);
             var prepared = await previewService.PrepareExecutionAsync(
-                report, repoDir, baselineReport, baselineSource, cancellationToken);
+                report,
+                repoDir,
+                baselineReport,
+                baselineSource,
+                precomputedRuleAttribution,
+                fullSessions,
+                cancellationToken);
 
             var previewPath = explicitOutPath ?? Path.Combine(outDir, $"prompt-preview-{stamp}.md");
             var previewDir = Path.GetDirectoryName(previewPath);
@@ -413,6 +472,11 @@ public static class CliRunner
             await stdout.WriteLineAsync($"Scanned Assets      : {prepared.Assets.Count}");
             await stdout.WriteLineAsync(string.Create(inv,
                 $"Asset Diagnostics   : bloat={prepared.AssetDiagnostics.BloatFindings.Count}, overlaps={prepared.AssetDiagnostics.OverlapFindings.Count}, dormant_skills={prepared.AssetDiagnostics.DormantAssets.Count}, structure_warns={prepared.AssetDiagnostics.StructureWarnings.Count}"));
+            if (prepared.RuleAttribution is { TotalRules: > 0 } prepRa)
+            {
+                await stdout.WriteLineAsync(string.Create(inv,
+                    $"Rule Attribution    : {prepRa.TotalRules} rules ({prepRa.CoverageMode}) | followed={prepRa.FollowedRules}, violated={prepRa.ViolatedRules}, mixed={prepRa.MixedRules}, unobserved={prepRa.UnobservedRules}, semantic={prepRa.SemanticOnlyRules}"));
+            }
 
             if (prepared.Stage2PreviewPrompt is { } s2Preview)
             {
@@ -446,6 +510,8 @@ public static class CliRunner
             resolved.ModelName,
             baselineReport,
             baselineSource,
+            precomputedRuleAttribution,
+            fullSessions,
             cancellationToken);
 
         var outPath = explicitOutPath ?? Path.Combine(outDir, $"advice-{stamp}.md");
@@ -467,6 +533,11 @@ public static class CliRunner
         {
             await stdout.WriteLineAsync(string.Create(inv,
                 $"Asset Diagnostics   : bloat={diag.BloatFindings.Count}, overlaps={diag.OverlapFindings.Count}, dormant_skills={diag.DormantAssets.Count}"));
+        }
+        if (result.RuleAttribution is { TotalRules: > 0 } resRa)
+        {
+            await stdout.WriteLineAsync(string.Create(inv,
+                $"Rule Attribution    : {resRa.TotalRules} rules ({resRa.CoverageMode}) | followed={resRa.FollowedRules}, violated={resRa.ViolatedRules}, mixed={resRa.MixedRules}, unobserved={resRa.UnobservedRules}, semantic={resRa.SemanticOnlyRules}"));
         }
         await stdout.WriteLineAsync($"Provider / Model    : {result.ProviderName} / {result.ModelName}");
         if (result.Stage2PromptInfo is { } s2Info)
@@ -490,6 +561,36 @@ public static class CliRunner
         return outPath;
     }
 
+    private static async Task<IReadOnlyList<SessionAnalysisData>?> TryLoadSessionsForRuleAttributionAsync(
+        AnalysisReport report,
+        string? explicitDbPath,
+        string? fallbackDbPath,
+        CancellationToken cancellationToken)
+    {
+        var candidateDb = explicitDbPath ?? fallbackDbPath;
+        if (string.IsNullOrWhiteSpace(candidateDb) || !File.Exists(candidateDb))
+            return null;
+
+        if (!DateTimeOffset.TryParse(report.FromUtc, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var fromUtc) ||
+            !DateTimeOffset.TryParse(report.ToUtc, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var toUtc))
+        {
+            return null;
+        }
+
+        try
+        {
+            var readRepo = new TelemetryReadRepository(candidateDb);
+            var (_, _, sessions) = await readRepo.GetSessionsForRuleAttributionAsync(
+                new TelemetryQueryFilter { FromUtc = fromUtc, ToUtc = toUtc },
+                cancellationToken);
+            return sessions.Count > 0 ? sessions : null;
+        }
+        catch when (explicitDbPath is null)
+        {
+            return null;
+        }
+    }
+
     private static string FormatPromptPreviewMarkdown(
         string inputPath,
         string repoDir,
@@ -511,6 +612,11 @@ public static class CliRunner
         sb.AppendLine($"- Scanned Assets   : {prepared.Assets.Count}");
         sb.AppendLine(string.Create(inv,
             $"- Asset Diagnostics: bloat={diag.BloatFindings.Count}, overlaps={diag.OverlapFindings.Count}, dormant_skills={diag.DormantAssets.Count}, structure_warns={diag.StructureWarnings.Count}"));
+        if (prepared.RuleAttribution is { TotalRules: > 0 } ra)
+        {
+            sb.AppendLine(string.Create(inv,
+                $"- Rule Attribution : {ra.TotalRules} rules ({ra.CoverageMode}) | followed={ra.FollowedRules}, violated={ra.ViolatedRules}, mixed={ra.MixedRules}, unobserved={ra.UnobservedRules}, semantic={ra.SemanticOnlyRules}"));
+        }
 
         if (prepared.Stage2PreviewPrompt is { } s2)
         {
@@ -726,7 +832,7 @@ public static class CliRunner
         await stdout.WriteLineAsync();
 
         await stdout.WriteLineAsync("[2/3] Running analyze...");
-        var (_, jsonPath, _) = await ExecuteAnalyzeAsync(dbPath, outDir, fromUtc, toUtc, baselineFlag, baseDir, options, stdout, cancellationToken);
+        var (analysisReport, jsonPath, _) = await ExecuteAnalyzeAsync(dbPath, outDir, fromUtc, toUtc, baselineFlag, repoDir, baseDir, options, stdout, cancellationToken);
         await stdout.WriteLineAsync();
 
         string? generatedAdvicePath = null;
@@ -737,7 +843,7 @@ public static class CliRunner
         else
         {
             await stdout.WriteLineAsync(dryRunPrompt ? "[3/3] Building advice prompt preview (--dry-run-prompt)..." : "[3/3] Generating AI improvement advice...");
-            // Baseline comparison (if requested via --baseline) is already embedded in jsonPath from step [2/3]
+            // Baseline comparison and RuleAttribution (if assets were found) are already embedded in analysisReport from step [2/3]
             generatedAdvicePath = await ExecuteAdviseAsync(
                 jsonPath,
                 baselineFlag: null,
@@ -750,7 +856,10 @@ public static class CliRunner
                 stdout,
                 stderr,
                 chatClientFactory,
-                cancellationToken);
+                cancellationToken,
+                precomputedRuleAttribution: analysisReport.RuleAttribution,
+                explicitDbPath: null,
+                fallbackDbPath: dbPath);
         }
 
         if (!string.IsNullOrWhiteSpace(htmlOutFlag))
@@ -762,7 +871,10 @@ public static class CliRunner
                 : !string.IsNullOrWhiteSpace(adviceFlag)
                     ? ResolvePath(adviceFlag, baseDir)
                     : generatedAdvicePath ?? ResolveAdviceMarkdownPath(null, false, outDir, baseDir, autoDiscover: true);
-            await ExecuteGenerateTeamHtmlReportAsync(dbPath, htmlOutPath, fromUtc, toUtc, adviceForHtml, options, stdout, cancellationToken);
+            var teamRuleSummary = analysisReport.RuleAttribution is not null
+                ? RuleAttributionAnalyzer.ToTeamHtmlSummary(analysisReport.RuleAttribution)
+                : null;
+            await ExecuteGenerateTeamHtmlReportAsync(dbPath, htmlOutPath, fromUtc, toUtc, adviceForHtml, teamRuleSummary, options, stdout, cancellationToken);
         }
 
         return 0;
@@ -778,7 +890,7 @@ public static class CliRunner
     {
         var parsed = ParseOptions(
             args,
-            valueFlags: ["--db", "--out-dir", "--out", "--days", "--from", "--to", "--advice"],
+            valueFlags: ["--db", "--out-dir", "--out", "--days", "--from", "--to", "--repo", "--advice"],
             switchFlags: ["--no-advice"]);
         if (parsed.HelpRequested)
         {
@@ -788,14 +900,37 @@ public static class CliRunner
 
         var dbPath = ResolvePath(parsed.GetValue("--db") ?? options.Storage.DbPath, baseDir);
         var outDir = ResolvePath(parsed.GetValue("--out-dir") ?? options.Storage.OutputDir, baseDir);
+        var repoDir = parsed.GetValue("--repo") is string explicitRepo
+            ? ResolvePath(explicitRepo, baseDir)
+            : null;
         var adviceFlag = parsed.GetValue("--advice");
         var noAdvice = parsed.HasSwitch("--no-advice");
 
         if (!string.IsNullOrWhiteSpace(adviceFlag) && noAdvice)
             throw new ArgumentException("Cannot specify both --advice and --no-advice.");
 
+        if (repoDir is not null && !Directory.Exists(repoDir))
+            throw new DirectoryNotFoundException($"Repository directory not found: {repoDir}");
+
         var (fromUtc, toUtc) = ResolvePeriod(parsed.GetValue("--days"), parsed.GetValue("--from"), parsed.GetValue("--to"));
         var advicePath = ResolveAdviceMarkdownPath(adviceFlag, noAdvice, outDir, baseDir, autoDiscover: true);
+
+        TeamHtmlRuleAttributionSummary? teamRuleSummary = null;
+        if (repoDir is not null)
+        {
+            var scanner = new CopilotAssetScanner(options.Advice);
+            var assets = await scanner.ScanAsync(repoDir, cancellationToken);
+            if (assets.Count > 0)
+            {
+                var readRepo = new TelemetryReadRepository(dbPath);
+                var (_, _, sessions) = await readRepo.GetSessionsForRuleAttributionAsync(
+                    new TelemetryQueryFilter { FromUtc = fromUtc, ToUtc = toUtc },
+                    cancellationToken);
+                var repoLabel = Path.GetFileName(Path.TrimEndingDirectorySeparator(Path.GetFullPath(repoDir)));
+                var ra = RuleAttributionAnalyzer.Analyze(assets, sessions, repoLabel, options.Advice.AssetAudit);
+                teamRuleSummary = RuleAttributionAnalyzer.ToTeamHtmlSummary(ra);
+            }
+        }
 
         var inv = CultureInfo.InvariantCulture;
         var stamp = string.Create(inv, $"{fromUtc:yyyyMMdd}_to_{toUtc:yyyyMMdd}");
@@ -803,7 +938,7 @@ public static class CliRunner
             ? ResolvePath(explicitOut, baseDir)
             : Path.Combine(outDir, $"team-report-{stamp}.html");
 
-        await ExecuteGenerateTeamHtmlReportAsync(dbPath, htmlOutPath, fromUtc, toUtc, advicePath, options, stdout, cancellationToken);
+        await ExecuteGenerateTeamHtmlReportAsync(dbPath, htmlOutPath, fromUtc, toUtc, advicePath, teamRuleSummary, options, stdout, cancellationToken);
 
         _ = stderr;
         return 0;
@@ -815,6 +950,7 @@ public static class CliRunner
         DateTimeOffset fromUtc,
         DateTimeOffset toUtc,
         string? adviceMarkdownPath,
+        TeamHtmlRuleAttributionSummary? ruleAttributionSummary,
         AdvisorOptions options,
         TextWriter stdout,
         CancellationToken cancellationToken)
@@ -834,7 +970,8 @@ public static class CliRunner
             options.Analysis,
             adviceMarkdown,
             adviceSourceName,
-            cancellationToken);
+            cancellationToken: cancellationToken,
+            ruleAttribution: ruleAttributionSummary);
 
         var html = TeamHtmlReportRenderer.Render(model);
         var outDir = Path.GetDirectoryName(htmlOutPath);
@@ -848,6 +985,11 @@ public static class CliRunner
         await stdout.WriteLineAsync($"Period (UTC)             : {model.FromUtc} -> {model.ToUtc}");
         await stdout.WriteLineAsync($"Sessions / Chat Turns    : {model.Overall.TotalSessions:N0} / {model.Overall.TotalChatTurns:N0}");
         await stdout.WriteLineAsync(string.Create(inv, $"Weighted Cache Hit Rate  : {model.Overall.WeightedCacheHitRatePct:F2}%"));
+        if (model.RuleAttribution is { TotalRules: > 0 } ra)
+        {
+            await stdout.WriteLineAsync(string.Create(inv,
+                $"Rule Attribution         : {ra.TotalRules} rules ({ra.ScannedAssetFiles} files) | followed={ra.FollowedRules}, violated={ra.ViolatedRules}, mixed={ra.MixedRules}"));
+        }
         await stdout.WriteLineAsync($"Embedded Advice          : {adviceSourceName ?? "(none)"}");
         await stdout.WriteLineAsync($"HTML Report              : {htmlOutPath} ({FormatBytes(new FileInfo(htmlOutPath).Length)})");
     }
@@ -890,7 +1032,7 @@ public static class CliRunner
     {
         var parsed = ParseOptions(
             args,
-            valueFlags: ["--db", "--port", "--host", "--reports-dir", "--tls-cert", "--tls-key", "--tls-min-version"],
+            valueFlags: ["--db", "--port", "--host", "--reports-dir", "--repo", "--tls-cert", "--tls-key", "--tls-min-version"],
             switchFlags: ["--open"]);
         if (parsed.HelpRequested)
         {
@@ -900,6 +1042,12 @@ public static class CliRunner
 
         var dbPath = ResolvePath(parsed.GetValue("--db") ?? options.Storage.DbPath, baseDir);
         var reportsDir = ResolvePath(parsed.GetValue("--reports-dir") ?? options.Storage.OutputDir, baseDir);
+        var repoDir = parsed.GetValue("--repo") is string explicitRepo
+            ? ResolvePath(explicitRepo, baseDir)
+            : null;
+        if (repoDir is not null && !Directory.Exists(repoDir))
+            throw new DirectoryNotFoundException($"Repository directory not found: {repoDir}");
+
         var host = parsed.GetValue("--host")?.Trim();
         if (string.IsNullOrEmpty(host))
             host = "127.0.0.1";
@@ -937,13 +1085,15 @@ public static class CliRunner
         {
             DbPath = dbPath,
             ReportsDir = reportsDir,
+            RepoDir = repoDir,
             Host = host,
             Port = port,
             OpenBrowser = openBrowser,
             TlsCertPath = tlsCertPath,
             TlsKeyPath = tlsKeyPath,
             TlsMinVersion = tlsMinVersion,
-            AnalysisOptions = options.Analysis
+            AnalysisOptions = options.Analysis,
+            AdviceOptions = options.Advice
         };
 
         await TelemetryWebHost.RunAsync(webOptions, stdout, stderr, cancellationToken);
@@ -1330,17 +1480,19 @@ public static class CliRunner
                           --to <yyyy-MM-dd|ISO>   End UTC timestamp (exclusive; date-only includes that full day)
                           --top-percent <P>       Top percentage of sessions to extract (default: 10.0)
                           --baseline <path|auto>  Compare against prior analysis-*.json or previous equal DB window ('auto')
+                          --repo <dir>            Optional target repo to evaluate line-by-line instruction/Skill effectiveness
                           --db <path>             SQLite DB path
                           --out-dir <dir>         Output directory for JSON/Markdown reports (default: ./output)
                           --html-out <path>       Also generate a privacy-safe offline single-file HTML team report
                           --advice <path>         Advice Markdown to embed when --html-out is set (default: latest)
                           --no-advice             Omit AI advice section when --html-out is set
 
-              advise    Generate AI improvement report (asset audit, dead-skill & bloat cleanup, recurring error fixes, model guide)
+              advise    Generate AI improvement report (asset audit, hybrid rule-line attribution, dead-skill & bloat cleanup, model guide)
                         Options:
                           --input <path>          Phase 2 analysis-*.json path (default: latest in --out-dir)
                           --baseline <path|auto>  Compare against prior analysis-*.json (or previous file in --out-dir with 'auto')
                           --repo <dir>            Target repo directory to scan .github/ & SKILL.md (default: cwd)
+                          --db <path>             Optional SQLite DB path for full-session line-by-line rule attribution
                           --out <path>            Explicit output Markdown file path
                           --out-dir <dir>         Output directory when --out is omitted (default: ./output)
                           --provider <name>       Override LLM provider: OpenAICompatible | AzureOpenAI | CopilotCli
@@ -1352,7 +1504,7 @@ public static class CliRunner
 
               weekly    Run end-to-end pipeline in one command: ingest -> analyze -> advise (-> optional HTML report)
                         Options:
-                          Accepts ingest, analyze, and advise options (including --baseline, --two-stage) plus:
+                          Accepts ingest, analyze, and advise options (including --baseline, --two-stage, --repo) plus:
                           --skip-advise           Stop after analyze without running LLM advice generation
                           --html-out <path>       Also write a privacy-safe single-file HTML report after pipeline
 
@@ -1362,17 +1514,19 @@ public static class CliRunner
                           --days <N>              Lookback window in days (default: 7; also works with --from or --to)
                           --from <yyyy-MM-dd|ISO> Start UTC timestamp (inclusive)
                           --to <yyyy-MM-dd|ISO>   End UTC timestamp (exclusive; date-only includes that full day)
+                          --repo <dir>            Optional target repo to embed privacy-safe aggregate rule-line effectiveness
                           --advice <path>         AI improvement advice Markdown to embed (default: latest in --out-dir)
                           --no-advice             Do not embed any AI advice Markdown
                           --out <path>            Explicit output HTML file path
                           --out-dir <dir>         Output directory when --out is omitted (default: ./output)
 
-              serve     Start local read-only ASP.NET Core Web UI (Overview, Anomalies, Trace & Chat Viewer, Search & Advice)
+              serve     Start local read-only ASP.NET Core Web UI (Overview, Anomalies, Trace & Chat Viewer, Search & Advice, Rules & Skills)
                         Options:
                           --db <path>             SQLite DB path (Mode=ReadOnly; default: ./data/telemetry.db)
                           --port <N>              TCP port to listen on (default: 5000)
                           --host <addr>           Bind address (default: 127.0.0.1; localhost-only unless overridden)
                           --reports-dir <dir>     Directory containing Markdown advice/summary reports (default: ./output)
+                          --repo <dir>            Optional target repo for live line-by-line rule & Skill effectiveness analysis
                           --tls-cert <pem>        Enable HTTPS with PEM server certificate (requires --tls-key)
                           --tls-key <pem>         PEM private key for HTTPS (unencrypted; requires --tls-cert)
                           --tls-min-version <ver> Minimum TLS version when HTTPS is enabled: 1.3 (default) | 1.2

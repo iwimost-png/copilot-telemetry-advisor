@@ -7,13 +7,17 @@
     activeView: "overview",
     charts: {},
     anomalyRule: "",
+    ruleStatus: "",
+    ruleFile: "",
+    ruleExpandedIds: new Set(),
+    latestAdviceForRules: null,
     traceSessionFilter: "",
     currentTrace: null,
     selectedSpanId: null,
     currentReport: null,
     showRawMd: false,
     metaDateRange: { from: "", to: "" },
-    reqSeq: { overview: 0, anomalies: 0, traces: 0, traceDetail: 0, search: 0, report: 0 }
+    reqSeq: { overview: 0, anomalies: 0, rules: 0, traces: 0, traceDetail: 0, search: 0, report: 0 }
   };
 
   // ---------- Safe DOM Helpers (strictly textContent; NO raw HTML interpolation) ----------
@@ -227,6 +231,7 @@
     else if (viewName === "anomalies") loadAnomalies();
     else if (viewName === "trace") loadTraceListIfNeeded();
     else if (viewName === "search") loadReportsList();
+    else if (viewName === "rules") loadRuleAttribution();
   }
 
   function destroyChart(id) {
@@ -249,6 +254,16 @@
       const latest = s.latestSpanUtc ? s.latestSpanUtc.slice(0, 10) : "";
       state.metaDateRange = { from: earliest, to: latest };
       document.getElementById("metaRange").textContent = earliest ? `${earliest} .. ${latest}` : "データなし";
+
+      const repoEl = document.getElementById("metaRuleRepo");
+      if (repoEl) {
+        if (meta.hasRuleAttributionRepo && meta.ruleAttributionRepoLabel) {
+          repoEl.textContent = `指示書対象: ${meta.ruleAttributionRepoLabel}`;
+          repoEl.classList.remove("hidden");
+        } else {
+          repoEl.classList.add("hidden");
+        }
+      }
 
       populateSelect("ovModel", meta.availableModels, "すべて");
       populateSelect("ovClient", meta.availableClients, "すべて");
@@ -1140,6 +1155,359 @@
     }
   }
 
+  // ---------- 5. RULES & SKILLS (LINE ATTRIBUTION) ----------
+
+  async function loadRuleAttribution() {
+    showError("");
+    const seq = ++state.reqSeq.rules;
+    renderRulesActiveFilters();
+    try {
+      const params = buildFilterQueryParams();
+      if (state.ruleFile) params.set("file", state.ruleFile);
+      if (state.ruleStatus) params.set("status", state.ruleStatus);
+      const polarity = document.getElementById("ruPolarity").value;
+      if (polarity) params.set("polarity", polarity);
+      const q = document.getElementById("ruSearch").value.trim();
+      if (q) params.set("q", q);
+
+      const data = await apiGet(`/api/rule-attribution?${params.toString()}`);
+      if (seq !== state.reqSeq.rules) return;
+      renderRuleAttribution(data);
+    } catch (err) {
+      if (seq !== state.reqSeq.rules) return;
+      showError(`Rules & Skills 取得エラー: ${err.message}`);
+    }
+  }
+
+  function renderRulesActiveFilters() {
+    const wrap = document.getElementById("ruActiveFilters");
+    if (!wrap) return;
+    clear(wrap);
+    const tags = describeActiveFilters();
+    if (tags.length === 0) return;
+
+    for (const tag of tags) {
+      wrap.appendChild(el("span", "badge badge-std", tag));
+    }
+    const resetBtn = el("button", "btn btn-sm", "期間/モデル解除");
+    resetBtn.type = "button";
+    resetBtn.addEventListener("click", () => {
+      resetGlobalFilters();
+      loadRuleAttribution();
+    });
+    wrap.appendChild(resetBtn);
+  }
+
+  function ruleStatusMeta(status) {
+    switch (status) {
+      case "followed": return { label: "効いた", cls: "badge-followed" };
+      case "violated": return { label: "違反", cls: "badge-violated" };
+      case "mixed": return { label: "混在", cls: "badge-mixed" };
+      case "semantic_only": return { label: "抽象(LLM)", cls: "badge-semantic" };
+      default: return { label: "未観測", cls: "badge-unobserved" };
+    }
+  }
+
+  function rulePolarityMeta(polarity) {
+    switch (polarity) {
+      case "mandatory": return { label: "必須", cls: "badge-mandatory" };
+      case "prohibited": return { label: "禁止", cls: "badge-prohibited" };
+      default: return { label: "指針", cls: "badge-guidance" };
+    }
+  }
+
+  function renderRuleAttribution(data) {
+    const sourceBar = document.getElementById("ruSourceBar");
+    const unavailableCard = document.getElementById("ruUnavailableCard");
+    const contentWrap = document.getElementById("ruContentWrap");
+    const adviceBtn = document.getElementById("btnOpenAdviceFromRules");
+
+    state.latestAdviceForRules = data.latestAdviceFileName || null;
+    if (adviceBtn) {
+      adviceBtn.classList.toggle("hidden", !state.latestAdviceForRules);
+      if (state.latestAdviceForRules) {
+        adviceBtn.title = state.latestAdviceForRules;
+      }
+    }
+
+    clear(sourceBar);
+    if (data.source === "unavailable") {
+      sourceBar.classList.add("hidden");
+      contentWrap.classList.add("hidden");
+      unavailableCard.classList.remove("hidden");
+      document.getElementById("ruUnavailableMsg").textContent =
+        data.sourceDetail || "対象リポジトリが指定されていないため、行別効き目分析を実行できません。";
+      return;
+    }
+
+    unavailableCard.classList.add("hidden");
+    contentWrap.classList.remove("hidden");
+    sourceBar.classList.remove("hidden");
+
+    const modeBadge = data.source === "live-repo"
+      ? el("span", "badge badge-ok", "ライブ照合 (--repo)")
+      : el("span", "badge badge-std", "キャッシュ JSON");
+    sourceBar.appendChild(modeBadge);
+    if (data.sourceDetail) {
+      sourceBar.appendChild(el("code", "", data.sourceDetail));
+    }
+    if (data.fromUtc && data.toUtc) {
+      sourceBar.appendChild(el("span", "muted", `期間: ${data.fromUtc.slice(0, 10)} 〜 ${data.toUtc.slice(0, 10)}`));
+    }
+    sourceBar.appendChild(el("span", "muted", `対象セッション: ${fmtNum(data.analyzedSessions)} 件 / 資産ファイル: ${fmtNum(data.scannedAssetFiles)} 件`));
+    if (data.source === "cached-analysis-json") {
+      sourceBar.appendChild(el("span", "muted", "（※ライブ期間・モデル絞込を使うには serve --repo <dir> で起動してください）"));
+    }
+
+    // KPI Cards
+    const grid = document.getElementById("ruKpiGrid");
+    clear(grid);
+    const issueCount = (data.violatedRules || 0) + (data.mixedRules || 0);
+    const kpis = [
+      { label: "総ルール行数", value: fmtNum(data.totalRules), sub: `${fmtNum(data.scannedAssetFiles)} ファイルから抽出` },
+      { label: "効いた (followed)", value: fmtNum(data.followedRules), sub: "遵守エビデンス確認済み", tone: "good" },
+      { label: "違反・混在", value: fmtNum(issueCount), sub: `違反 ${fmtNum(data.violatedRules)} / 混在 ${fmtNum(data.mixedRules)}`, tone: issueCount > 0 ? "bad" : "good" },
+      { label: "未観測 (unobserved)", value: fmtNum(data.unobservedRules), sub: "該当コマンド・ツール未出現", tone: "warn" },
+      { label: "抽象方針 (semantic_only)", value: fmtNum(data.semanticOnlyRules), sub: "AI 改善提案で意味判定" }
+    ];
+    for (const k of kpis) {
+      const card = el("div", k.tone ? `kpi-card ${k.tone}` : "kpi-card");
+      card.appendChild(el("div", "kpi-label", k.label));
+      card.appendChild(el("div", "kpi-value", k.value));
+      card.appendChild(el("div", "kpi-sub", k.sub));
+      grid.appendChild(card);
+    }
+
+    // Populate file dropdown
+    const assetPaths = (data.assets || []).map(a => a.relativePath);
+    populateSelect("ruFile", assetPaths, "すべて");
+    if (state.ruleFile && assetPaths.includes(state.ruleFile)) {
+      document.getElementById("ruFile").value = state.ruleFile;
+    } else if (state.ruleFile) {
+      state.ruleFile = "";
+    }
+    document.getElementById("btnClearRuleFile").classList.toggle("hidden", !state.ruleFile);
+
+    // Per-file summary table
+    const assetBody = document.getElementById("ruAssetTableBody");
+    clear(assetBody);
+    if (!data.assets || data.assets.length === 0) {
+      const tr = el("tr");
+      const td = el("td", "muted", "対象リポジトリから Copilot 指示書・Skill ファイルが検出されませんでした。");
+      td.colSpan = 10;
+      tr.appendChild(td);
+      assetBody.appendChild(tr);
+    } else {
+      for (const a of data.assets) {
+        const tr = el("tr", state.ruleFile === a.relativePath ? "rule-row-selected" : "");
+        const tdPath = el("td");
+        tdPath.appendChild(el("code", "", a.relativePath));
+        tr.appendChild(tdPath);
+
+        const tdKind = el("td");
+        tdKind.appendChild(el("span", "badge badge-builtin", a.assetKind));
+        tr.appendChild(tdKind);
+
+        const tdMode = el("td");
+        const modeCls = a.deliveryMode === "always_loaded" ? "badge-warn" : "badge-std";
+        const modeText = a.deliveryMode === "always_loaded" ? "常時" : a.deliveryMode === "conditional" ? "条件付" : "必要時";
+        tdMode.appendChild(el("span", `badge ${modeCls}`, modeText));
+        tr.appendChild(tdMode);
+
+        const tdBar = el("td");
+        const bar = el("div", "rule-bar");
+        const denom = Math.max(1, a.totalRules || 1);
+        const segs = [
+          ["followed", a.followedCount],
+          ["violated", a.violatedCount],
+          ["mixed", a.mixedCount],
+          ["unobserved", a.unobservedCount],
+          ["semantic", a.semanticOnlyCount]
+        ];
+        for (const [cls, cnt] of segs) {
+          if (!cnt) continue;
+          const seg = el("div", `rule-bar-seg rule-bar-${cls}`);
+          seg.style.width = `${(cnt / denom) * 100}%`;
+          bar.appendChild(seg);
+        }
+        tdBar.appendChild(bar);
+        tr.appendChild(tdBar);
+
+        tr.appendChild(el("td", "num", fmtNum(a.totalRules)));
+        tr.appendChild(el("td", "num", fmtNum(a.followedCount)));
+        tr.appendChild(el("td", "num", fmtNum(a.violatedCount)));
+        tr.appendChild(el("td", "num", fmtNum(a.mixedCount)));
+        tr.appendChild(el("td", "num", fmtNum(a.unobservedCount)));
+        tr.appendChild(el("td", "num", fmtNum(a.semanticOnlyCount)));
+
+        tr.addEventListener("click", () => {
+          state.ruleFile = state.ruleFile === a.relativePath ? "" : a.relativePath;
+          document.getElementById("ruFile").value = state.ruleFile;
+          loadRuleAttribution();
+        });
+        assetBody.appendChild(tr);
+      }
+    }
+
+    // Status filter chips
+    const chips = document.getElementById("ruStatusChips");
+    clear(chips);
+    const chipDefs = [
+      { key: "", label: `すべて (${fmtNum(data.totalRules)})` },
+      { key: "issues", label: `違反・混在 (${fmtNum(issueCount)})` },
+      { key: "followed", label: `効いた (${fmtNum(data.followedRules)})` },
+      { key: "unobserved", label: `未観測 (${fmtNum(data.unobservedRules)})` },
+      { key: "semantic_only", label: `抽象(LLM) (${fmtNum(data.semanticOnlyRules)})` }
+    ];
+    for (const c of chipDefs) {
+      const btn = el("button", state.ruleStatus === c.key ? "chip active" : "chip", c.label);
+      btn.type = "button";
+      btn.addEventListener("click", () => {
+        state.ruleStatus = c.key;
+        loadRuleAttribution();
+      });
+      chips.appendChild(btn);
+    }
+
+    document.getElementById("ruSummaryText").textContent =
+      `全 ${fmtNum(data.totalRules)} ルール中、表示 ${fmtNum((data.rules || []).length)} 行`;
+
+    renderRuleTable(data.rules || []);
+  }
+
+  function renderRuleTable(rules) {
+    const tbody = document.getElementById("ruTableBody");
+    clear(tbody);
+    if (!rules || rules.length === 0) {
+      const tr = el("tr");
+      const td = el("td", "muted", "条件に一致するルール行はありません。");
+      td.colSpan = 7;
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+      return;
+    }
+
+    for (const r of rules) {
+      const isExpanded = state.ruleExpandedIds.has(r.ruleId);
+      const tr = el("tr", isExpanded ? "rule-row-selected" : "");
+
+      const tdLoc = el("td");
+      tdLoc.appendChild(el("code", "", `${r.relativePath}:L${r.lineNumber}`));
+      tr.appendChild(tdLoc);
+
+      const tdPol = el("td");
+      const pm = rulePolarityMeta(r.polarity);
+      tdPol.appendChild(el("span", `badge ${pm.cls}`, pm.label));
+      tr.appendChild(tdPol);
+
+      const tdSt = el("td");
+      const sm = ruleStatusMeta(r.status);
+      tdSt.appendChild(el("span", `badge ${sm.cls}`, sm.label));
+      tr.appendChild(tdSt);
+
+      tr.appendChild(el("td", "num", `${fmtNum(r.followedHits)} / ${fmtNum(r.violatedHits)}`));
+      tr.appendChild(el("td", "num", fmtNum(r.matchedSessionCount)));
+
+      const tdBody = el("td");
+      if (r.sectionHeading) {
+        tdBody.appendChild(el("div", "rule-heading-tag", r.sectionHeading));
+      }
+      tdBody.appendChild(el("div", "rule-raw-text", r.rawLine));
+      if (r.anchors && r.anchors.length > 0) {
+        const aRow = el("div", "anchor-row");
+        for (const anc of r.anchors) {
+          const flags = anc.requiredFlags && anc.requiredFlags.length > 0 ? ` [${anc.requiredFlags.join(" ")}]` : "";
+          aRow.appendChild(el("span", "anchor-pill", `${anc.kind}:${anc.value}${flags}`));
+        }
+        tdBody.appendChild(aRow);
+      }
+      tr.appendChild(tdBody);
+
+      const tdAct = el("td");
+      const evCount = (r.evidenceSamples || []).length;
+      const toggleBtn = el("button", "btn btn-sm", isExpanded ? "閉じる" : `根拠 (${evCount})`);
+      toggleBtn.type = "button";
+      toggleBtn.addEventListener("click", ev => {
+        ev.stopPropagation();
+        toggleRuleDetail(r.ruleId, rules);
+      });
+      tdAct.appendChild(toggleBtn);
+      tr.appendChild(tdAct);
+
+      tr.addEventListener("click", () => toggleRuleDetail(r.ruleId, rules));
+      tbody.appendChild(tr);
+
+      if (isExpanded) {
+        tbody.appendChild(createRuleDetailRow(r));
+      }
+    }
+  }
+
+  function toggleRuleDetail(ruleId, rules) {
+    if (state.ruleExpandedIds.has(ruleId)) state.ruleExpandedIds.delete(ruleId);
+    else state.ruleExpandedIds.add(ruleId);
+    renderRuleTable(rules);
+  }
+
+  function createRuleDetailRow(rule) {
+    const tr = el("tr", "rule-detail-row");
+    const td = el("td");
+    td.colSpan = 7;
+
+    const box = el("div", "rule-detail-box");
+    if (rule.diagnosticNote) {
+      box.appendChild(el("div", "rule-diag-note", rule.diagnosticNote));
+    }
+
+    const samples = rule.evidenceSamples || [];
+    if (samples.length === 0) {
+      const note = rule.isSemanticOnly
+        ? "具体的な機械照合アンカーがない抽象方針です。右上の「AI 意味判定レポートを開く」から LLM による意味判定結果を確認してください。"
+        : "対象期間・条件のテレメトリ内でこのルール行に一致するイベントは観測されませんでした。";
+      box.appendChild(el("div", "empty-note", note));
+    } else {
+      const list = el("div", "evidence-list");
+      for (const ev of samples) {
+        const card = el("div", `evidence-card ev-${ev.kind}`);
+        const top = el("div", "evidence-top");
+        const meta = el("div", "evidence-meta");
+        meta.appendChild(el("span", ev.kind === "violated" ? "badge badge-violated" : "badge badge-followed", ev.kind === "violated" ? "違反根拠" : "遵守根拠"));
+        meta.appendChild(el("span", "badge badge-builtin", ev.source));
+        meta.appendChild(el("code", "", ev.matchedAnchor));
+        meta.appendChild(el("span", "", (ev.startTimeUtc || "").replace("T", " ").slice(0, 19)));
+        meta.appendChild(el("code", "", ev.sessionId));
+        top.appendChild(meta);
+
+        const jumpBtn = el("button", "btn btn-sm btn-primary", "Trace Viewer で開く");
+        jumpBtn.type = "button";
+        jumpBtn.addEventListener("click", () => {
+          state.traceSessionFilter = ev.sessionId;
+          switchView("trace", { skipAutoLoad: true });
+          loadTraceList(ev.sessionId, ev.traceId || null);
+        });
+        top.appendChild(jumpBtn);
+        card.appendChild(top);
+        card.appendChild(el("pre", "evidence-excerpt", ev.excerpt || ""));
+        list.appendChild(card);
+      }
+      box.appendChild(list);
+    }
+
+    td.appendChild(box);
+    tr.appendChild(td);
+    return tr;
+  }
+
+  async function openAdviceFromRules() {
+    if (!state.latestAdviceForRules) return;
+    const targetFile = state.latestAdviceForRules;
+    switchView("search", { skipAutoLoad: true });
+    document.querySelectorAll(".subtab-btn").forEach(b => b.classList.toggle("active", b.dataset.subtab === "advice"));
+    document.querySelectorAll(".subtab-panel").forEach(p => p.classList.toggle("active", p.id === "subtab-advice"));
+    await loadReportsList();
+    await loadReportDetail(targetFile);
+  }
+
   // ---------- Event Wiring & Boot ----------
 
   function wireEvents() {
@@ -1171,6 +1539,30 @@
     document.getElementById("anSort").addEventListener("change", loadAnomalies);
     document.getElementById("anDir").addEventListener("change", loadAnomalies);
     document.getElementById("btnRefreshAnomalies").addEventListener("click", loadAnomalies);
+
+    document.getElementById("btnRefreshRules").addEventListener("click", loadRuleAttribution);
+    document.getElementById("btnOpenAdviceFromRules").addEventListener("click", openAdviceFromRules);
+    document.getElementById("btnClearRuleFile").addEventListener("click", () => {
+      state.ruleFile = "";
+      document.getElementById("ruFile").value = "";
+      loadRuleAttribution();
+    });
+    document.getElementById("ruFile").addEventListener("change", ev => {
+      state.ruleFile = ev.target.value;
+      loadRuleAttribution();
+    });
+    document.getElementById("ruPolarity").addEventListener("change", loadRuleAttribution);
+    let ruSearchTimer = null;
+    document.getElementById("ruSearch").addEventListener("input", () => {
+      if (ruSearchTimer) clearTimeout(ruSearchTimer);
+      ruSearchTimer = setTimeout(loadRuleAttribution, 220);
+    });
+    document.getElementById("ruSearch").addEventListener("keydown", ev => {
+      if (ev.key === "Enter") {
+        if (ruSearchTimer) clearTimeout(ruSearchTimer);
+        loadRuleAttribution();
+      }
+    });
 
     document.getElementById("trSelect").addEventListener("change", ev => {
       loadTraceDetail(ev.target.value);

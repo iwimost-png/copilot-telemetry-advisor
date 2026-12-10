@@ -320,10 +320,80 @@ public static class TeamHtmlReportRenderer
         sb.AppendLine("      </div>");
         sb.AppendLine("    </section>");
 
-        // Section 6: Latest AI Improvement Advice (Goods Pink)
+        int nextSectionNum = 6;
+        if (model.RuleAttribution is { TotalRules: > 0 } ra)
+        {
+            sb.AppendLine("    <section class=\"section card\" data-theme=\"purple\">");
+            sb.AppendLine("      <div class=\"sec-head\">");
+            sb.AppendLine(string.Create(inv, $"        <span class=\"step-num\">{nextSectionNum++}</span>"));
+            sb.AppendLine("        <div class=\"sec-title-group\">");
+            sb.AppendLine("          <span class=\"sub-en\">Rule &amp; Skill Line Attribution</span>");
+            sb.AppendLine("          <h2>指示書・Skill の行別効き目サマリー（決定論的集計・本文/ID 非掲載）</h2>");
+            sb.AppendLine("        </div>");
+            sb.AppendLine("      </div>");
+            sb.AppendLine(string.Create(inv,
+                $"      <div class=\"privacy-callout\">対象リポジトリの指示書・Skill（{ra.ScannedAssetFiles:N0} ファイル / {ra.TotalRules:N0} ルール行）を全 {ra.AnalyzedSessions:N0} セッションのテレメトリと決定論的に照合した集計結果です。個別セッション ID・トレース ID・ツール入出力本文は一切含みません。</div>"));
+            sb.AppendLine("      <div class=\"kpi-grid\">");
+            AppendKpiCard(sb, "総ルール行数", string.Create(inv, $"{ra.TotalRules:N0}"), string.Create(inv, $"{ra.ScannedAssetFiles:N0} ファイル"));
+            AppendKpiCard(sb, "効いた (followed)", string.Create(inv, $"{ra.FollowedRules:N0}"), "遵守エビデンスあり", "kpi-good");
+            AppendKpiCard(sb, "違反・混在", string.Create(inv, $"{ra.ViolatedRules + ra.MixedRules:N0}"), string.Create(inv, $"違反 {ra.ViolatedRules:N0} / 混在 {ra.MixedRules:N0}"), (ra.ViolatedRules + ra.MixedRules) > 0 ? "kpi-bad" : null);
+            AppendKpiCard(sb, "未観測 / 抽象(LLM)", string.Create(inv, $"{ra.UnobservedRules:N0} / {ra.SemanticOnlyRules:N0}"), "未観測 / 意味判定対象");
+            sb.AppendLine("      </div>");
+
+            if (ra.Assets.Count > 0)
+            {
+                sb.AppendLine("      <div class=\"sub-card mt-16\">");
+                sb.AppendLine("        <h3>ファイル別ルール効き目集計</h3>");
+                sb.AppendLine("        <div class=\"table-wrap table-compact\"><table>");
+                sb.AppendLine("          <thead><tr><th>ファイル</th><th>種別</th><th class=\"num\">総ルール</th><th class=\"num\">効いた</th><th class=\"num\">違反</th><th class=\"num\">混在</th><th class=\"num\">未観測</th><th class=\"num\">抽象(LLM)</th></tr></thead>");
+                sb.AppendLine("          <tbody>");
+                foreach (var a in ra.Assets)
+                {
+                    var ngClass = (a.ViolatedCount + a.MixedCount) > 0 ? "text-bad" : "";
+                    sb.AppendLine(string.Create(inv,
+                        $"            <tr><td><code>{Enc(a.RelativePath)}</code></td><td><span class=\"badge badge-builtin\">{Enc(a.AssetKind)}</span></td><td class=\"num\">{a.TotalRules:N0}</td><td class=\"num\">{a.FollowedCount:N0}</td><td class=\"num {ngClass}\">{a.ViolatedCount:N0}</td><td class=\"num {ngClass}\">{a.MixedCount:N0}</td><td class=\"num\">{a.UnobservedCount:N0}</td><td class=\"num\">{a.SemanticOnlyCount:N0}</td></tr>"));
+                }
+                sb.AppendLine("          </tbody></table></div>");
+                sb.AppendLine("      </div>");
+            }
+
+            if (ra.HighlightedRules.Count > 0)
+            {
+                sb.AppendLine("      <div class=\"sub-card mt-16\">");
+                sb.AppendLine("        <h3>注目ルール行（違反・混在・遵守確認済み上位）</h3>");
+                sb.AppendLine("        <div class=\"table-wrap table-compact\"><table>");
+                sb.AppendLine("          <thead><tr><th>箇所</th><th>極性</th><th>判定</th><th class=\"num\">遵守</th><th class=\"num\">違反</th><th class=\"num\">該当セッション</th><th>ルール抜粋</th></tr></thead>");
+                sb.AppendLine("          <tbody>");
+                foreach (var r in ra.HighlightedRules)
+                {
+                    var (statusLabel, statusBadge) = r.Status switch
+                    {
+                        "followed" => ("効いた", "badge-light"),
+                        "violated" => ("違反", "badge-high"),
+                        "mixed" => ("混在", "badge-skill"),
+                        "semantic_only" => ("抽象(LLM)", "badge-mcp"),
+                        _ => ("未観測", "badge-builtin")
+                    };
+                    var polarityLabel = r.Polarity switch
+                    {
+                        "mandatory" => "必須",
+                        "prohibited" => "禁止",
+                        _ => "指針"
+                    };
+                    sb.AppendLine(string.Create(inv,
+                        $"            <tr><td><code>{Enc(r.RelativePath)}:L{r.LineNumber}</code></td><td><span class=\"badge badge-builtin\">{Enc(polarityLabel)}</span></td><td><span class=\"badge {statusBadge}\">{Enc(statusLabel)}</span></td><td class=\"num\">{r.FollowedHits:N0}</td><td class=\"num {(r.ViolatedHits > 0 ? "text-bad" : "")}\">{r.ViolatedHits:N0}</td><td class=\"num\">{r.MatchedSessionCount:N0}</td><td>{Enc(r.RulePreview)}</td></tr>"));
+                }
+                sb.AppendLine("          </tbody></table></div>");
+                sb.AppendLine("      </div>");
+            }
+
+            sb.AppendLine("    </section>");
+        }
+
+        // Section 6 (or 7): Latest AI Improvement Advice (Goods Pink)
         sb.AppendLine("    <section class=\"section card\" data-theme=\"pink\">");
         sb.AppendLine("      <div class=\"sec-head\">");
-        sb.AppendLine("        <span class=\"step-num\">6</span>");
+        sb.AppendLine(string.Create(inv, $"        <span class=\"step-num\">{nextSectionNum}</span>"));
         sb.AppendLine("        <div class=\"sec-title-group\">");
         sb.AppendLine("          <span class=\"sub-en\">AI Improvement Advice</span>");
         sb.AppendLine("          <h2>AI 改善提案</h2>");

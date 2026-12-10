@@ -214,7 +214,8 @@ public sealed class TelemetryReadRepository
         AnalysisOptions? analysisOptions = null,
         string? adviceMarkdown = null,
         string? adviceSourceName = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        TeamHtmlRuleAttributionSummary? ruleAttribution = null)
     {
         var overview = await GetOverviewAsync(
             new TelemetryQueryFilter { FromUtc = fromUtc, ToUtc = toUtc },
@@ -244,8 +245,21 @@ public sealed class TelemetryReadRepository
             FlaggedSessionRatioPct = overview.FlaggedSessionRatioPct,
             AnomalyPatterns = overview.AnomalyPatterns,
             AdviceMarkdown = safeAdvice,
-            AdviceSourceName = string.IsNullOrWhiteSpace(adviceSourceName) ? null : Path.GetFileName(adviceSourceName)
+            AdviceSourceName = string.IsNullOrWhiteSpace(adviceSourceName) ? null : Path.GetFileName(adviceSourceName),
+            RuleAttribution = ruleAttribution
         };
+    }
+
+    public async Task<(string FromUtc, string ToUtc, IReadOnlyList<SessionAnalysisData> Sessions)> GetSessionsForRuleAttributionAsync(
+        TelemetryQueryFilter filter,
+        CancellationToken cancellationToken = default)
+    {
+        var loaded = await LoadFilteredSessionsAsync(filter, cancellationToken);
+        var (fromStr, toStr) = ResolveDisplayBounds(filter, loaded);
+        var sessions = loaded
+            .Select(s => s.ToAnalysisData())
+            .ToList();
+        return (fromStr, toStr, sessions);
     }
 
     public async Task<OverviewResponse> GetOverviewAsync(
@@ -1213,7 +1227,7 @@ public sealed class TelemetryReadRepository
                 SELECT
                     tc.id, tc.session_id, tc.tool_name, tc.tool_call_id, tc.is_error, tc.error_type,
                     tc.duration_ms, tc.arguments_excerpt, tc.result_excerpt,
-                    tc.start_time_unix_nano, tc.start_time_utc, sp.attributes_json
+                    tc.start_time_unix_nano, tc.start_time_utc, sp.attributes_json, sp.trace_id
                 FROM tool_calls tc
                 LEFT JOIN spans sp ON sp.id = tc.span_row_id
                 WHERE 1 = 1
@@ -1256,7 +1270,9 @@ public sealed class TelemetryReadRepository
                     ArgumentsExcerpt: reader.IsDBNull(7) ? null : reader.GetString(7),
                     ResultExcerpt: reader.IsDBNull(8) ? null : reader.GetString(8),
                     StartTimeUnixNano: reader.GetInt64(9),
-                    StartTimeUtc: reader.GetString(10));
+                    StartTimeUtc: reader.GetString(10),
+                    AttributesJson: attrsJson,
+                    TraceId: reader.IsDBNull(12) ? null : reader.GetString(12));
 
                 list.Add(new EnrichedToolCall(rec, ToolClassifier.ClassifyTool(toolName, attrsJson)));
             }

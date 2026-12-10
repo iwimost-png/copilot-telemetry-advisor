@@ -151,6 +151,10 @@ public sealed class AssetAuditOptions
     public int SkillFileWarningLines { get; set; } = 180;
     public int MinDuplicateLineLength { get; set; } = 24;
     public double OverlapSimilarityThreshold { get; set; } = 0.25;
+    public int MaxRulesPerFile { get; set; } = 80;
+    public int MaxTotalRules { get; set; } = 250;
+    public int MaxRulesInPrompt { get; set; } = 45;
+    public int MaxBehaviorDigests { get; set; } = 8;
 }
 
 public sealed class OpenAICompatibleOptions

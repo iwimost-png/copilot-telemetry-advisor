@@ -28,6 +28,9 @@
         <button class="nav-btn" data-view="search" type="button">
           <span class="nav-dot"></span>Search &amp; Advice
         </button>
+        <button class="nav-btn" data-view="rules" type="button">
+          <span class="nav-dot"></span>Rules &amp; Skills（効き目分析）
+        </button>
       </nav>
 
       <div class="sidebar-footer" id="sidebarStats">
@@ -36,6 +39,7 @@
         <div class="meta-line" id="metaSpans">スパン: -</div>
         <div class="meta-line" id="metaCache">全体キャッシュ率: -</div>
         <div class="meta-line meta-range" id="metaRange">期間: -</div>
+        <div class="meta-line meta-range hidden" id="metaRuleRepo"></div>
       </div>
     </aside>
 
@@ -356,6 +360,102 @@
               <div id="repViewerMeta" class="muted mb-12"></div>
               <div id="repRenderedBody" class="md-body"></div>
               <pre id="repRawBody" class="raw-md hidden"></pre>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== 5. RULES & SKILLS (LINE ATTRIBUTION) ==================== -->
+      <section id="view-rules" class="view">
+        <div class="view-header">
+          <div>
+            <h1>Rules &amp; Skills — 指示書・Skill の行別効き目分析</h1>
+            <p class="view-sub"><code>copilot-instructions.md</code> / <code>*.instructions.md</code> / <code>AGENTS.md</code> / <code>SKILL.md</code> の各行をテレメトリと照合し、効いた行・違反行・抽象方針(LLM意味判定)を根拠付きで可視化</p>
+          </div>
+          <div class="header-actions inline-form">
+            <button id="btnOpenAdviceFromRules" class="btn hidden" type="button">AI 意味判定レポートを開く</button>
+            <button id="btnRefreshRules" class="btn btn-primary" type="button">再読込</button>
+          </div>
+        </div>
+
+        <div id="ruSourceBar" class="rule-source-bar hidden"></div>
+
+        <div id="ruUnavailableCard" class="card empty-state hidden">
+          <p id="ruUnavailableMsg" class="mb-12"></p>
+          <p class="muted">起動例: <code>dotnet run --project src/CopilotTelemetryAdvisor.Cli -- serve --db ./data/telemetry.db --reports-dir ./output --repo /path/to/target-repo</code></p>
+        </div>
+
+        <div id="ruContentWrap" class="hidden">
+          <div id="ruKpiGrid" class="kpi-grid"></div>
+
+          <div class="card mt-16">
+            <div class="pane-title-row">
+              <h3>ファイル別 効き目サマリー（クリックで対象ファイルに絞り込み）</h3>
+              <button id="btnClearRuleFile" class="btn btn-sm hidden" type="button">ファイル絞込解除</button>
+            </div>
+            <div class="table-wrap">
+              <table class="clickable-table">
+                <thead>
+                  <tr>
+                    <th>ファイル</th>
+                    <th>種別</th>
+                    <th>注入</th>
+                    <th>効き目内訳</th>
+                    <th class="num">総ルール</th>
+                    <th class="num">効いた</th>
+                    <th class="num">違反</th>
+                    <th class="num">混在</th>
+                    <th class="num">未観測</th>
+                    <th class="num">抽象(LLM)</th>
+                  </tr>
+                </thead>
+                <tbody id="ruAssetTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div id="ruStatusChips" class="chip-row mt-16"></div>
+
+          <div class="filter-bar">
+            <div class="filter-group">
+              <label for="ruFile">ファイル</label>
+              <select id="ruFile">
+                <option value="">すべて</option>
+              </select>
+            </div>
+            <div class="filter-group">
+              <label for="ruPolarity">ルール極性</label>
+              <select id="ruPolarity">
+                <option value="">すべて</option>
+                <option value="mandatory">必須 (mandatory)</option>
+                <option value="prohibited">禁止 (prohibited)</option>
+                <option value="guidance">指針 (guidance)</option>
+              </select>
+            </div>
+            <div class="filter-group grow">
+              <label for="ruSearch">キーワード絞込（コマンド・ツール・本文）</label>
+              <input id="ruSearch" type="text" placeholder="例: dotnet test / innerHTML / git push" />
+            </div>
+            <div id="ruActiveFilters" class="active-filter-row"></div>
+            <div class="filter-meta" id="ruSummaryText"></div>
+          </div>
+
+          <div class="card">
+            <div class="table-wrap">
+              <table class="clickable-table">
+                <thead>
+                  <tr>
+                    <th>箇所 (ファイル:行)</th>
+                    <th>極性</th>
+                    <th>判定</th>
+                    <th class="num">遵守 / 違反</th>
+                    <th class="num">セッション</th>
+                    <th>ルール本文 ＆ 抽出アンカー</th>
+                    <th>根拠</th>
+                  </tr>
+                </thead>
+                <tbody id="ruTableBody"></tbody>
+              </table>
             </div>
           </div>
         </div>

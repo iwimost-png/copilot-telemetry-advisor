@@ -5,6 +5,8 @@ using System.Text;
 using CopilotTelemetryAdvisor.Core.Analysis;
 using CopilotTelemetryAdvisor.Core.Models;
 using CopilotTelemetryAdvisor.Core.Options;
+using CopilotTelemetryAdvisor.Core.Security;
+using CopilotTelemetryAdvisor.Core.Storage;
 using Microsoft.Extensions.AI;
 
 namespace CopilotTelemetryAdvisor.Core.Advice;
@@ -24,7 +26,8 @@ public sealed record AdviceGenerationResult(
     long? Stage1LlmInputTokens = null,
     long? Stage1LlmOutputTokens = null,
     long? Stage2LlmInputTokens = null,
-    long? Stage2LlmOutputTokens = null);
+    long? Stage2LlmOutputTokens = null,
+    RuleAttributionReport? RuleAttribution = null);
 
 public sealed record PreparedAdviceExecution(
     string ExecutionMode,
@@ -32,7 +35,8 @@ public sealed record PreparedAdviceExecution(
     BuiltAdvicePrompt? Stage2PreviewPrompt,
     IReadOnlyList<CopilotAssetFile> Assets,
     AssetDiagnosticsReport AssetDiagnostics,
-    BaselineComparison? BaselineComparison);
+    BaselineComparison? BaselineComparison,
+    RuleAttributionReport? RuleAttribution = null);
 
 public sealed class ImprovementAdvisorService
 {
@@ -87,7 +91,14 @@ public sealed class ImprovementAdvisorService
         string repositoryDir,
         CancellationToken cancellationToken = default)
     {
-        var prepared = await PrepareExecutionAsync(report, repositoryDir, baselineReport: null, baselineSource: null, cancellationToken);
+        var prepared = await PrepareExecutionAsync(
+            report,
+            repositoryDir,
+            baselineReport: null,
+            baselineSource: null,
+            precomputedRuleAttribution: null,
+            fullSessions: null,
+            cancellationToken);
         return (prepared.PrimaryPrompt, prepared.Assets);
     }
 
@@ -96,6 +107,8 @@ public sealed class ImprovementAdvisorService
         string repositoryDir,
         AnalysisReport? baselineReport = null,
         string? baselineSource = null,
+        RuleAttributionReport? precomputedRuleAttribution = null,
+        IReadOnlyList<SessionAnalysisData>? fullSessions = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(report);
@@ -104,10 +117,11 @@ public sealed class ImprovementAdvisorService
         var assets = await _scanner.ScanAsync(repositoryDir, cancellationToken);
         var diagnostics = CopilotAssetAnalyzer.Analyze(assets, report, _options.AssetAudit);
         var baselineComparison = ResolveBaselineComparison(report, baselineReport, baselineSource);
+        var ruleAttribution = ResolveRuleAttribution(report, assets, repositoryDir, precomputedRuleAttribution, fullSessions);
 
         if (mode == ModeTwoStage)
         {
-            var stage1Prompt = _promptBuilder.BuildStage1AssetAudit(report, assets, diagnostics, baselineComparison);
+            var stage1Prompt = _promptBuilder.BuildStage1AssetAudit(report, assets, diagnostics, baselineComparison, ruleAttribution);
             const string stage1Placeholder =
                 "_（ドライランプレビュー: 本実行時はここに Stage 1「既存資産の整理・棚卸し」の LLM 出力が差し込まれます）_";
             var stage2Preview = _promptBuilder.BuildStage2IssueRemediation(
@@ -115,7 +129,8 @@ public sealed class ImprovementAdvisorService
                 assets,
                 stage1Placeholder,
                 diagnostics,
-                baselineComparison);
+                baselineComparison,
+                ruleAttribution);
 
             return new PreparedAdviceExecution(
                 ExecutionMode: ModeTwoStage,
@@ -123,17 +138,19 @@ public sealed class ImprovementAdvisorService
                 Stage2PreviewPrompt: stage2Preview,
                 Assets: assets,
                 AssetDiagnostics: diagnostics,
-                BaselineComparison: baselineComparison);
+                BaselineComparison: baselineComparison,
+                RuleAttribution: ruleAttribution);
         }
 
-        var singlePrompt = _promptBuilder.BuildSingleStage(report, assets, diagnostics, baselineComparison);
+        var singlePrompt = _promptBuilder.BuildSingleStage(report, assets, diagnostics, baselineComparison, ruleAttribution);
         return new PreparedAdviceExecution(
             ExecutionMode: ModeSingleStage,
             PrimaryPrompt: singlePrompt,
             Stage2PreviewPrompt: null,
             Assets: assets,
             AssetDiagnostics: diagnostics,
-            BaselineComparison: baselineComparison);
+            BaselineComparison: baselineComparison,
+            RuleAttribution: ruleAttribution);
     }
 
     public Task<AdviceGenerationResult> GenerateAdviceAsync(
@@ -149,6 +166,8 @@ public sealed class ImprovementAdvisorService
             modelName,
             baselineReport: null,
             baselineSource: null,
+            precomputedRuleAttribution: null,
+            fullSessions: null,
             cancellationToken);
 
     public async Task<AdviceGenerationResult> GenerateAdviceAsync(
@@ -158,6 +177,8 @@ public sealed class ImprovementAdvisorService
         string modelName,
         AnalysisReport? baselineReport,
         string? baselineSource = null,
+        RuleAttributionReport? precomputedRuleAttribution = null,
+        IReadOnlyList<SessionAnalysisData>? fullSessions = null,
         CancellationToken cancellationToken = default)
     {
         if (_chatClient is null)
@@ -167,13 +188,14 @@ public sealed class ImprovementAdvisorService
         var assets = await _scanner.ScanAsync(repositoryDir, cancellationToken);
         var diagnostics = CopilotAssetAnalyzer.Analyze(assets, report, _options.AssetAudit);
         var baselineComparison = ResolveBaselineComparison(report, baselineReport, baselineSource);
+        var ruleAttribution = ResolveRuleAttribution(report, assets, repositoryDir, precomputedRuleAttribution, fullSessions);
 
         var chatOptions = BuildChatOptions();
 
         if (mode == ModeTwoStage)
         {
             // Stage 1: Asset Audit & Consolidation
-            var stage1Prompt = _promptBuilder.BuildStage1AssetAudit(report, assets, diagnostics, baselineComparison);
+            var stage1Prompt = _promptBuilder.BuildStage1AssetAudit(report, assets, diagnostics, baselineComparison, ruleAttribution);
             var stage1Resp = await GetResponseWithRetryAsync(
                 [
                     new(ChatRole.System, stage1Prompt.SystemPrompt),
@@ -194,7 +216,8 @@ public sealed class ImprovementAdvisorService
                 assets,
                 stage1Body,
                 diagnostics,
-                baselineComparison);
+                baselineComparison,
+                ruleAttribution);
             var stage2Resp = await GetResponseWithRetryAsync(
                 [
                     new(ChatRole.System, stage2Prompt.SystemPrompt),
@@ -222,6 +245,7 @@ public sealed class ImprovementAdvisorService
                 assets,
                 diagnostics,
                 baselineComparison,
+                ruleAttribution,
                 ModeTwoStage,
                 stage1Prompt,
                 stage2Prompt,
@@ -250,11 +274,12 @@ public sealed class ImprovementAdvisorService
                 Stage1LlmInputTokens: s1In,
                 Stage1LlmOutputTokens: s1Out,
                 Stage2LlmInputTokens: s2In,
-                Stage2LlmOutputTokens: s2Out);
+                Stage2LlmOutputTokens: s2Out,
+                RuleAttribution: ruleAttribution);
         }
 
         // SingleStage (1 LLM call)
-        var prompt = _promptBuilder.BuildSingleStage(report, assets, diagnostics, baselineComparison);
+        var prompt = _promptBuilder.BuildSingleStage(report, assets, diagnostics, baselineComparison, ruleAttribution);
         var response = await GetResponseWithRetryAsync(
             [
                 new(ChatRole.System, prompt.SystemPrompt),
@@ -276,6 +301,7 @@ public sealed class ImprovementAdvisorService
             assets,
             diagnostics,
             baselineComparison,
+            ruleAttribution,
             ModeSingleStage,
             prompt,
             stage2Prompt: null,
@@ -300,7 +326,8 @@ public sealed class ImprovementAdvisorService
             ExecutionMode: ModeSingleStage,
             Stage2PromptInfo: null,
             AssetDiagnostics: diagnostics,
-            BaselineComparison: baselineComparison);
+            BaselineComparison: baselineComparison,
+            RuleAttribution: ruleAttribution);
     }
 
     private ChatOptions BuildChatOptions()
@@ -326,6 +353,54 @@ public sealed class ImprovementAdvisorService
             return BaselineComparator.Compare(report, baselineReport, baselineSource);
         }
         return report.BaselineComparison;
+    }
+
+    private RuleAttributionReport? ResolveRuleAttribution(
+        AnalysisReport report,
+        IReadOnlyList<CopilotAssetFile> assets,
+        string repositoryDir,
+        RuleAttributionReport? precomputed,
+        IReadOnlyList<SessionAnalysisData>? fullSessions)
+    {
+        if (assets.Count == 0)
+            return null;
+
+        if (precomputed is not null)
+            return precomputed;
+
+        var repoLabel = string.IsNullOrWhiteSpace(repositoryDir)
+            ? null
+            : Path.GetFileName(Path.TrimEndingDirectorySeparator(Path.GetFullPath(repositoryDir)));
+
+        if (fullSessions is not null)
+        {
+            return RuleAttributionAnalyzer.Analyze(assets, fullSessions, repoLabel, _options.AssetAudit);
+        }
+
+        if (report.RuleAttribution is { TotalRules: > 0 } embedded &&
+            AssetsMatchEmbeddedAttribution(assets, embedded))
+        {
+            return embedded;
+        }
+
+        return RuleAttributionAnalyzer.AnalyzeFromReportFallback(assets, report, repoLabel, _options.AssetAudit);
+    }
+
+    private static bool AssetsMatchEmbeddedAttribution(
+        IReadOnlyList<CopilotAssetFile> scannedAssets,
+        RuleAttributionReport embedded)
+    {
+        if (embedded.Assets.Count == 0)
+            return false;
+
+        var scannedSet = scannedAssets
+            .Select(a => a.RelativePath)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var embeddedSet = embedded.Assets
+            .Select(a => a.RelativePath)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        return scannedSet.SetEquals(embeddedSet);
     }
 
     private static long? SumNullable(long? a, long? b) =>
@@ -511,6 +586,7 @@ public sealed class ImprovementAdvisorService
         IReadOnlyList<CopilotAssetFile> assets,
         AssetDiagnosticsReport diagnostics,
         BaselineComparison? baseline,
+        RuleAttributionReport? ruleAttribution,
         string executionMode,
         BuiltAdvicePrompt primaryPrompt,
         BuiltAdvicePrompt? stage2Prompt,
@@ -604,6 +680,13 @@ public sealed class ImprovementAdvisorService
                 $"- **資産静的診断サマリー**: 常時注入 {diagnostics.AlwaysLoadedAssetCount} 件 ({diagnostics.AlwaysLoadedTotalChars:N0} 文字 / 推定 {diagnostics.EstimatedAlwaysLoadedTokens:N0} tok), 肥大警告 {diagnostics.BloatFindings.Count} 件, 重複候補 {diagnostics.OverlapFindings.Count} 件, 死蔵候補 {diagnostics.DormantAssets.Count} 件, 構造不備 {diagnostics.StructureWarnings.Count} 件"));
         }
 
+        if (ruleAttribution is { TotalRules: > 0 } ra)
+        {
+            var covLabel = ra.CoverageMode == "full_sessions" ? "全セッション照合" : "抜粋フォールバック";
+            sb.AppendLine(string.Create(inv,
+                $"- **指示書 行別効き目（決定論集計）**: 全 {ra.TotalRules} ルール（効いた={ra.FollowedRules}, 違反={ra.ViolatedRules}, 混在={ra.MixedRules}, 未観測={ra.UnobservedRules}, 抽象方針={ra.SemanticOnlyRules} / {covLabel}・{ra.AnalyzedSessions:N0} セッション）"));
+        }
+
         if (primaryPrompt.WasTruncated || (stage2Prompt?.WasTruncated ?? false))
         {
             sb.AppendLine("- **注記**: プロンプトサイズ予算上限により一部コンテンツを抜粋・省略しています（`Advice.MaxPromptChars` で調整可能）。");
@@ -613,6 +696,79 @@ public sealed class ImprovementAdvisorService
         sb.AppendLine();
         sb.AppendLine(llmBody);
 
+        if (ruleAttribution is { TotalRules: > 0 } appendixRa)
+        {
+            AppendRuleAttributionAppendix(sb, appendixRa, inv);
+        }
+
         return sb.ToString();
+    }
+
+    private static void AppendRuleAttributionAppendix(StringBuilder sb, RuleAttributionReport ra, CultureInfo inv)
+    {
+        sb.AppendLine();
+        sb.AppendLine("---");
+        sb.AppendLine();
+        sb.AppendLine("## 参考: 指示書・Skill 行別効き目（決定論的テレメトリ照合サマリー）");
+        sb.AppendLine();
+        var covNote = ra.CoverageMode == "full_sessions"
+            ? $"全 {ra.AnalyzedSessions:N0} セッションのツール呼出・応答ログに対する決定論的照合結果です。"
+            : $"分析 JSON 内の抽出セッション（{ra.AnalyzedSessions:N0} 件）に基づくフォールバック照合結果です（`analyze --repo` または `advise --db` 併用で全セッション照合が可能）。";
+        sb.AppendLine(string.Create(inv,
+            $"{covNote} 全 **{ra.TotalRules}** ルール行の内訳: 効いた **{ra.FollowedRules}** / 違反 **{ra.ViolatedRules}** / 混在 **{ra.MixedRules}** / 未観測 **{ra.UnobservedRules}** / 抽象方針(LLM意味判定) **{ra.SemanticOnlyRules}**。"));
+        sb.AppendLine();
+
+        if (ra.Assets.Count > 0)
+        {
+            sb.AppendLine("### ファイル別サマリー");
+            sb.AppendLine();
+            sb.AppendLine("| ファイル | 種別 | 総ルール | 効いた | 違反 | 混在 | 未観測 | 抽象方針 |");
+            sb.AppendLine("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |");
+            foreach (var a in ra.Assets)
+            {
+                sb.AppendLine(string.Create(inv,
+                    $"| `{TextSafety.EscapeMarkdownTableCell(a.RelativePath)}` | {TextSafety.EscapeMarkdownTableCell(a.AssetKind)} | {a.TotalRules} | {a.FollowedCount} | {a.ViolatedCount} | {a.MixedCount} | {a.UnobservedCount} | {a.SemanticOnlyCount} |"));
+            }
+            sb.AppendLine();
+        }
+
+        var highlighted = ra.Rules
+            .OrderBy(r => r.Status switch
+            {
+                "violated" => 0,
+                "mixed" => 1,
+                "followed" => 2,
+                "semantic_only" => 3,
+                _ => 4
+            })
+            .ThenByDescending(r => r.ViolatedHits)
+            .ThenByDescending(r => r.FollowedHits)
+            .ThenBy(r => r.RelativePath, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(r => r.LineNumber)
+            .Take(30)
+            .ToList();
+
+        if (highlighted.Count > 0)
+        {
+            sb.AppendLine("### 主要ルール行の機械照合結果（上位 30 行）");
+            sb.AppendLine();
+            sb.AppendLine("| 箇所 | 極性 | 判定 | 遵守 / 違反 | セッション数 | ルール抜粋 |");
+            sb.AppendLine("| --- | --- | --- | ---: | ---: | --- |");
+            foreach (var r in highlighted)
+            {
+                var statusLabel = r.Status switch
+                {
+                    "followed" => "効いた",
+                    "violated" => "違反",
+                    "mixed" => "混在",
+                    "unobserved" => "未観測",
+                    "semantic_only" => "抽象(LLM)",
+                    _ => r.Status
+                };
+                var preview = TextSafety.EscapeMarkdownTableCell(TextSafety.Truncate(r.RawLine, 90) ?? r.RawLine);
+                sb.AppendLine(string.Create(inv,
+                    $"| `{TextSafety.EscapeMarkdownTableCell(r.RelativePath)}:L{r.LineNumber}` | {TextSafety.EscapeMarkdownTableCell(r.Polarity)} | {statusLabel} | {r.FollowedHits} / {r.ViolatedHits} | {r.MatchedSessionCount} | {preview} |"));
+            }
+        }
     }
 }

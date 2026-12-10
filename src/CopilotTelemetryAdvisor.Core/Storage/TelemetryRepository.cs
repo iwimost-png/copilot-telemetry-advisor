@@ -55,7 +55,8 @@ public sealed record ToolCallRecord(
     string? ResultExcerpt,
     long StartTimeUnixNano,
     string StartTimeUtc,
-    string? AttributesJson = null);
+    string? AttributesJson = null,
+    string? TraceId = null);
 
 public sealed class TelemetryRepository
 {
@@ -474,7 +475,7 @@ public sealed class TelemetryRepository
                 SELECT
                     tc.id, tc.session_id, tc.tool_name, tc.tool_call_id, tc.is_error, tc.error_type,
                     tc.duration_ms, tc.arguments_excerpt, tc.result_excerpt,
-                    tc.start_time_unix_nano, tc.start_time_utc, sp.attributes_json
+                    tc.start_time_unix_nano, tc.start_time_utc, sp.attributes_json, sp.trace_id
                 FROM tool_calls tc
                 LEFT JOIN spans sp ON sp.id = tc.span_row_id
                 WHERE tc.start_time_utc >= $from AND tc.start_time_utc < $to
@@ -505,7 +506,8 @@ public sealed class TelemetryRepository
                     ResultExcerpt: reader.IsDBNull(8) ? null : reader.GetString(8),
                     StartTimeUnixNano: reader.GetInt64(9),
                     StartTimeUtc: reader.GetString(10),
-                    AttributesJson: reader.IsDBNull(11) ? null : reader.GetString(11)));
+                    AttributesJson: reader.IsDBNull(11) ? null : reader.GetString(11),
+                    TraceId: reader.IsDBNull(12) ? null : reader.GetString(12)));
             }
         }
 

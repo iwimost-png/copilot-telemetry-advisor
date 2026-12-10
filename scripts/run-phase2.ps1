@@ -38,6 +38,7 @@ param(
     [string]$To = "",
     [double]$TopPercent = 0,
     [string]$Baseline = "",
+    [string]$RepoDir = "",
     [int]$RetentionDays = 0,
     [switch]$SkipPurge,
     [switch]$Vacuum,
@@ -310,6 +311,10 @@ try {
     if (-not [string]::IsNullOrWhiteSpace($Baseline)) {
         $weeklyArgs.Add("--baseline")
         $weeklyArgs.Add($Baseline)
+    }
+    if (-not [string]::IsNullOrWhiteSpace($RepoDir)) {
+        $weeklyArgs.Add("--repo")
+        $weeklyArgs.Add($RepoDir)
     }
 
     if (-not [string]::IsNullOrWhiteSpace($HtmlOut)) {

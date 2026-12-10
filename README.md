@@ -216,14 +216,15 @@ dotnet run --project src/CopilotTelemetryAdvisor.Cli -- ingest `
   --purge-expired --retention-days 90
 ```
 
-#### 2. `analyze`（メトリクス集計・横断分析・ベースライン比較・非効率セッション上位抽出）
+#### 2. `analyze`（メトリクス集計・横断分析・ベースライン比較・指示書行別効き目集計・非効率セッション上位抽出）
 指定期間の `gen_ai.operation.name == "chat"` スパンのみを対象にモデル別トークン数・トークン加重キャッシュヒット率・応答レイテンシ（平均 / P95）・クライアント別利用状況を集計します。さらに全セッション横断の統計（健全 vs 非効率比較、4 ルール該当分布、ツールカテゴリ別集計、**複数セッション横断の再発ツールエラークラスタ**、**Skill / Prompt / Agent / 指示書の利用シグナル観測**）を算出し、4 ルールで上位 5〜10%（既定 10%）のセッションを抽出します。
 
-`--baseline` を指定すると、前回 `analysis-*.json` または直前の同期間 DB ウィンドウ（`--baseline auto`）と比較し、KPI 変化および**前回から未解消・悪化している再発ツールエラー**を可視化します。
+`--baseline` を指定すると、前回 `analysis-*.json` または直前の同期間 DB ウィンドウ（`--baseline auto`）と比較し、KPI 変化および**前回から未解消・悪化している再発ツールエラー**を可視化します。また `--repo <dir>` を指定すると、対象リポジトリの指示書（`copilot-instructions.md` / `*.instructions.md` / `AGENTS.md`）や `SKILL.md` の**各ルール行（ファイル名:行番号）ごとにテレメトリと決定論的に照合**し、遵守（`followed`）・違反（`violated`）・混在（`mixed`）・未観測（`unobserved`）・抽象方針（`semantic_only`）を集計して `analysis-*.json` / `summary-*.md` に出力します。
 
 ```powershell
-# 直近 7 日間を分析し output/ に JSON + Markdown サマリーを出力（直前 7 日間との前回比付き）
-dotnet run --project src/CopilotTelemetryAdvisor.Cli -- analyze --days 7 --baseline auto
+# 直近 7 日間を分析し output/ に JSON + Markdown サマリーを出力（前回比＋指示書行別効き目付き）
+dotnet run --project src/CopilotTelemetryAdvisor.Cli -- analyze `
+  --days 7 --baseline auto --repo "C:\path\to\target-repo"
 
 # 期間・上位抽出率・明示的な過去ベースライン JSON を指定
 dotnet run --project src/CopilotTelemetryAdvisor.Cli -- analyze `
@@ -232,8 +233,8 @@ dotnet run --project src/CopilotTelemetryAdvisor.Cli -- analyze `
 ```
 
 出力ファイル：
-- `output/analysis-<from>_to_<to>.json`（Phase 3 AI 改善提案への入力となる構造化 JSON：横断集計・ベースライン比較含む）
-- `output/summary-<from>_to_<to>.md`（全体 KPI・前回比・モデル別／クライアント別集計・再発ツールエラークラスタ・横断サマリー・抽出セッション一覧）
+- `output/analysis-<from>_to_<to>.json`（Phase 3 AI 改善提案への入力となる構造化 JSON：横断集計・ベースライン比較・行別効き目照合結果含む）
+- `output/summary-<from>_to_<to>.md`（全体 KPI・前回比・モデル別／クライアント別集計・再発ツールエラークラスタ・指示書行別効き目サマリー・抽出セッション一覧）
 
 #### 3. `stats`（SQLite DB の稼働統計・容量確認）
 DB / WAL ファイルサイズ、ジャーナルモード、追跡済みファイル数、総セッション／スパン／エラー数、収集期間、全体トークン・加重キャッシュ率、クライアント・上位モデル内訳を確認できます（`--json` で機械可読 JSON 出力にも対応）。
@@ -275,13 +276,14 @@ dotnet test src/CopilotTelemetryAdvisor.sln
 
 ## Phase 3: AI 改善提案ジェネレーター (`advise` / `weekly` サブコマンド)
 
-Phase 2 で抽出した構造化 JSON（`output/analysis-*.json`）と、対象リポジトリ配下の `.github/copilot-instructions.md`・`AGENTS.md`・`.github/instructions/**/*.instructions.md`・`.github/agents/**/*.agent.md`・`.github/prompts/**/*.prompt.md`・`**/SKILL.md` を突き合わせ、LLM 呼び出し前に以下の**決定論的な静的診断**を実施した上で、コンテキストを文字数予算内に自動最適化して週次改善レポート（Markdown）を生成します：
+Phase 2 で抽出した構造化 JSON（`output/analysis-*.json`）と、対象リポジトリ配下の `.github/copilot-instructions.md`・`AGENTS.md`・`.github/instructions/**/*.instructions.md`・`.github/agents/**/*.agent.md`・`.github/prompts/**/*.prompt.md`・`**/SKILL.md` を突き合わせ、LLM 呼び出し前に以下の**決定論的な静的診断 ＆ 行別効き目照合**を実施した上で、コンテキストを文字数予算内に自動最適化して週次改善レポート（Markdown）を生成します：
 
+- **ハイブリッド行別効き目分析（決定論照合 ＋ LLM 意味判定）**: コマンド・必須フラグ・ツール名・ファイルパス・コード識別子を含む具体的なルール行は決定論的に機械照合（`followed` / `violated` / `mixed` / `unobserved`）し、具体的なアンカーを持たない抽象判断ルール（`semantic_only`）は健全・非効率バランスの代表セッション行動ダイジェストと共に LLM へ渡して意味判定を実施。`advice-*.md` には **ハイブリッド行別効き目分析表（`ファイル:行` 単位）** と決定論照合サマリー付録が出力されます（`advise --db <path>` または `analyze --repo` 済み JSON 経由で全セッション照合に対応）。
 - **肥大化検出**: 常時注入指示書（`copilot-instructions.md` / `AGENTS.md` / 広域 `applyTo`）の個別・合計文字数／行数／推定トークンおよび大型 `SKILL.md` を自動検出
 - **重複・競合検出**: 日本語・英語対応の正規化ルール行一致・4-gram 類似度・重複見出し・同一 Skill 名・`applyTo` 重複を検出
 - **死蔵 Skill の可視化**: 全セッションのツール呼出・ファイル読込・スラッシュコマンド・エージェントメンション（システムプロンプトを除外して誤検出防止）と突き合わせ、期間内観測 0 回の Skill / Prompt / Agent を死蔵候補として抽出（`description` 不備等の原因ヒント付き）
 - **ベースライン比較（`--baseline <path|auto>`）**: 前回期間から継続・悪化している「何度言っても直らないツールエラー」を最優先対象として強調
-- **2 段階呼び出しモード（`--two-stage` / `--advice-mode TwoStage` / `CTA_ADVICE_MODE=TwoStage`）**: 既定の 1 段階（`SingleStage`）に加え、**Stage 1（既存資産の棚卸し・肥大/重複整理・死蔵 Skill 判定）→ Stage 2（Stage 1 の整理方針に沿った再発エラー根絶・新規 Skill 候補・モデル最適化）** に分割して深い分析を行うオプションを提供
+- **2 段階呼び出しモード（`--two-stage` / `--advice-mode TwoStage` / `CTA_ADVICE_MODE=TwoStage`）**: 既定の 1 段階（`SingleStage`）に加え、**Stage 1（既存資産の棚卸し・行別効き目診断・肥大/重複整理・死蔵 Skill 判定）→ Stage 2（Stage 1 の整理方針に沿った再発エラー根絶・新規 Skill 候補・モデル最適化）** に分割して深い分析を行うオプションを提供
 
 LLM 呼び出し口は `Microsoft.Extensions.AI` の `IChatClient`（MIT ライセンス）で抽象化しており、設定で切り替えられます。また、`Advice.RedactPromptSecrets`（既定 `true`）によりリポジトリ指示書や分析データ内の機密文字列を送信直前に自動マスクし、一時的な HTTP 429 / 5xx / タイムアウトに対しては指数バックオフ＋ジッター（`Retry-After` 考慮）で自動リトライします（`Advice.MaxRetries` / `Advice.RetryBaseDelayMs` / `Advice.RequestTimeoutSeconds` で調整可能）。
 
@@ -313,7 +315,7 @@ LLM 呼び出し口は `Microsoft.Extensions.AI` の `IChatClient`（MIT ライ�
 
 ### 2. 事前プロンプト確認（API キー不要のドライラン）
 
-LLM へ送信する前に、静的診断結果・コンテキスト圧縮後のプロンプト内容（2 段階モード時は Stage 1 / Stage 2 両方）・参照されたファイル・推定トークン数を確認できます。
+LLM へ送信する前に、静的診断結果・行別効き目マトリクス・コンテキスト圧縮後のプロンプト内容（2 段階モード時は Stage 1 / Stage 2 両方）・参照されたファイル・推定トークン数を確認できます。
 
 ```powershell
 # 1段階（標準）のプロンプトプレビュー
@@ -350,7 +352,7 @@ dotnet run --project src/CopilotTelemetryAdvisor.Cli -- advise `
 
 ### 4. ワンショット週次パイプライン（`weekly` サブコマンド）
 
-`ingest` →（任意で `--purge-expired`）→ `analyze`（`--baseline auto` で直前同期間と比較可）→ `advise`（`--two-stage` 可）を 1 コマンドで連続実行できます。タスクスケジューラ等での週次定期実行に便利です。
+`ingest` →（任意で `--purge-expired`）→ `analyze`（`--baseline auto` で直前同期間と比較可、`--repo` で行別効き目照合付き）→ `advise`（`--two-stage` 可）を 1 コマンドで連続実行できます。タスクスケジューラ等での週次定期実行に便利です。
 
 ```powershell
 # 直近 7 日間の取り込み・前回比分析・2段階 AI 改善提案を一括実行
@@ -364,10 +366,10 @@ dotnet run --project src/CopilotTelemetryAdvisor.Cli -- weekly `
 
 生成されるレポートには以下が含まれます：
 1. エグゼクティブサマリー（根拠メトリクス・前回比・セッション ID 付きボトルネック Top 3）
-2. 既存 `copilot-instructions.md` / `SKILL.md` の健全性診断・肥大／重複削減の差分案および**死蔵 Skill の棚卸し判定表**（維持 / 発火改善 / 統合 / 廃止候補）
+2. 既存 `copilot-instructions.md` / `SKILL.md` の健全性診断・**ハイブリッド行別効き目分析表（`ファイル:行` 単位）**・肥大／重複削減の差分案および**死蔵 Skill の棚卸し判定表**（維持 / 発火改善 / 統合 / 廃止候補）
 3. 何度言っても直らない再発ツールエラー・手戻り作業に対する強制力のある検証手順と新規 `SKILL.md` / `.prompt.md` 候補
 4. モデル使い分け・加重キャッシュヒット率改善ガイドライン見直し案
-5. 優先アクションチェックリスト（P0 / P1）
+5. 優先アクションチェックリスト（P0 / P1）＋ 決定論的テレメトリ照合サマリー付録
 
 ---
 
@@ -377,51 +379,55 @@ Langfuse 代替となる可視化機能を用途別の 2 層（完全オフラ�
 
 ### 1. チーム共有用・単一オフライン HTML レポート生成（`report` / `--html-out`）
 
-チャット本文・ツール引数/結果・個別セッション ID を一切含まない統計情報と AI 改善提案のみを、オフラインのブラウザ（Edge / Chrome）でそのまま開ける単一 `.html` ファイルとして生成します（ファイルサイズ約 220〜260 KB）。
+チャット本文・ツール引数/結果・個別セッション ID を一切含まない統計情報と AI 改善提案のみを、オフラインのブラウザ（Edge / Chrome）でそのまま開ける単一 `.html` ファイルとして生成します（ファイルサイズ約 220〜260 KB）。`--repo <dir>` を指定すると、プライバシー安全な**指示書・Skill 行別効き目サマリー（集計値・行番号・ルール抜粋のみ、ID/本文非掲載）**も併載されます。
 
 ```powershell
 # SQLite を読み取り専用で集計し、output/ 配下の最新 advice-*.md も組み込んで単一 HTML を生成
-dotnet run --project src/CopilotTelemetryAdvisor.Cli -- report --days 7
+dotnet run --project src/CopilotTelemetryAdvisor.Cli -- report --days 7 --repo "C:\path\to\target-repo"
 
 # 期間・AI 改善提案ファイル・出力先を明示指定（--no-advice で提案セクション省略も可能）
 dotnet run --project src/CopilotTelemetryAdvisor.Cli -- report `
   --db .\data\telemetry.db `
   --from 2026-12-01 --to 2026-12-03 `
+  --repo "C:\path\to\target-repo" `
   --advice .\output\advice-20261203.md `
   --out .\output\team-report.html
 
 # analyze / weekly 実行と同時に単一 HTML を書き出すことも可能
-dotnet run --project src/CopilotTelemetryAdvisor.Cli -- analyze --days 7 --html-out .\output\team-report.html
+dotnet run --project src/CopilotTelemetryAdvisor.Cli -- analyze --days 7 --repo "C:\path\to\target-repo" --html-out .\output\team-report.html
 dotnet run --project src/CopilotTelemetryAdvisor.Cli -- weekly --days 7 --repo "C:\path\to\target-repo" --html-out .\output\team-report.html
 ```
 
 ### 2. 推進担当向け・ローカル Read-Only Web UI（`serve` サブコマンド・HTTPS TLS 1.3 対応）
 
-SQLite に **`Mode=ReadOnly`**（WAL モード併用・`ingest`/`purge` 非競合）で接続し、既定でローカルホスト限定（`http://127.0.0.1:5000`）の軽量 ASP.NET Core Minimal API Web UI を起動します。PEM 証明書（`--tls-cert` / `--tls-key`）を指定すると **HTTPS（既定 TLS 1.3 強制・HSTS 付与）** で待受可能です。
+SQLite に **`Mode=ReadOnly`**（WAL モード併用・`ingest`/`purge` 非競合）で接続し、既定でローカルホスト限定（`http://127.0.0.1:5000`）の軽量 ASP.NET Core Minimal API Web UI を起動します。`--repo <dir>` を指定すると、対象リポジトリの指示書・Skill に対するライブ行別効き目分析が有効になります（未指定時は `--reports-dir` 内の最新 `analysis-*.json` キャッシュを自動参照）。PEM 証明書（`--tls-cert` / `--tls-key`）を指定すると **HTTPS（既定 TLS 1.3 強制・HSTS 付与）** で待受可能です。
 
 ```powershell
-# 127.0.0.1:5000 で起動（--open を付けると既定ブラウザを自動起動）
+# 127.0.0.1:5000 で起動（--repo でライブ行別効き目分析を有効化、--open でブラウザ自動起動）
 dotnet run --project src/CopilotTelemetryAdvisor.Cli -- serve `
   --db .\data\telemetry.db `
   --port 5000 `
   --reports-dir .\output `
+  --repo "C:\path\to\target-repo" `
   --open
 
 # HTTPS (TLS 1.3 強制) で起動する場合（Direct TLS 構築時の PEM 証明書を再利用可能）
 dotnet run --project src/CopilotTelemetryAdvisor.Cli -- serve `
   --db "C:\ProgramData\copilot-telemetry-advisor\telemetry.db" `
   --reports-dir .\output `
+  --repo "C:\path\to\target-repo" `
   --port 5443 `
   --tls-cert "C:\ProgramData\copilot-telemetry-advisor\certs\server.crt" `
   --tls-key "C:\ProgramData\copilot-telemetry-advisor\certs\server.key" `
   --tls-min-version 1.3
 ```
 
-Web UI には以下の 4 画面を備えています：
+Web UI には以下の 5 画面を備えています：
 1. **Overview（KPI ダッシュボード）**: 期間（直近 7 日 / 30 日 / 全期間 / 任意期間）・モデル・クライアント・リポジトリ絞り込み、日別モデル別トークン消費＆加重キャッシュ率推移、Skill / MCP・ツール別利用回数＆エラー率ランキング
 2. **Anomalies（非効率セッション一覧）**: 4 パターン（迷走ターン・ツール失敗連鎖・キャッシュ崩れ・モデル過剰選択）の種別フィルタ・ソート・クリックによる詳細画面遷移
 3. **Trace & Chat Viewer**: `invoke_agent` → `chat` → `execute_tool` の親子階層・ウォーターフォールタイムライン、ロール別（`system` / `user` / `assistant` / `tool`）色分け会話履歴（長い `system` メッセージ・ツール引数/結果はデフォルト折りたたみ展開）
 4. **Search & Advice**: `spans_fts` 全文検索（3 文字以上 `MATCH` / 2 文字以下 `LIKE` 自動フォールバック、Trace Viewer へのワンクリック遷移）＋ 生成済み AI 改善提案 Markdown の安全プレビュー
+5. **Rules & Skills（効き目分析）**: `copilot-instructions.md` / `*.instructions.md` / `AGENTS.md` / `SKILL.md` のファイル別効き目バー、行別判定（効いた / 違反 / 混在 / 未観測 / 抽象(LLM)）の絞り込み、根拠イベントの展開表示と **Trace Viewer への 1 クリック遷移**、および最新 AI 意味判定レポートへのショートカット
 
 ### 3. Phase 2〜4 一括バッチ実行（`scripts/run-phase2-to-4.bat` / `scripts/run-phase2-to-4.ps1`）
 

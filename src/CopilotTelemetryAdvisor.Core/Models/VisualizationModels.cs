@@ -72,6 +72,7 @@ public sealed record TeamHtmlReportModel
     public required IReadOnlyList<AnomalyPatternSummary> AnomalyPatterns { get; init; }
     public string? AdviceMarkdown { get; init; }
     public string? AdviceSourceName { get; init; }
+    public TeamHtmlRuleAttributionSummary? RuleAttribution { get; init; }
 }
 
 public sealed record WebMetadataResponse
@@ -80,6 +81,8 @@ public sealed record WebMetadataResponse
     public required IReadOnlyList<string> AvailableModels { get; init; }
     public required IReadOnlyList<string> AvailableClients { get; init; }
     public required IReadOnlyList<string> AvailableRepositories { get; init; }
+    public bool HasRuleAttributionRepo { get; init; }
+    public string? RuleAttributionRepoLabel { get; init; }
 }
 
 public sealed record OverviewResponse

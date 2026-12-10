@@ -23,9 +23,18 @@ public sealed class SessionAnalyzer
         _options = options ?? new AnalysisOptions();
     }
 
+    public Task<AnalysisReport> AnalyzePeriodAsync(
+        DateTimeOffset fromUtc,
+        DateTimeOffset toUtc,
+        CancellationToken cancellationToken = default) =>
+        AnalyzePeriodAsync(fromUtc, toUtc, assets: null, repositoryLabel: null, assetAuditOptions: null, cancellationToken);
+
     public async Task<AnalysisReport> AnalyzePeriodAsync(
         DateTimeOffset fromUtc,
         DateTimeOffset toUtc,
+        IReadOnlyList<Advice.CopilotAssetFile>? assets,
+        string? repositoryLabel = null,
+        AssetAuditOptions? assetAuditOptions = null,
         CancellationToken cancellationToken = default)
     {
         if (_repository is null)
@@ -33,15 +42,30 @@ public sealed class SessionAnalyzer
 
         await _repository.InitializeAsync(cancellationToken);
         var sessions = await _repository.GetSessionsForAnalysisAsync(fromUtc, toUtc, cancellationToken);
-        return AnalyzeSessions(sessions, fromUtc, toUtc);
+        var report = AnalyzeSessions(sessions, fromUtc, toUtc);
+        if (assets is { Count: > 0 })
+        {
+            var attribution = RuleAttributionAnalyzer.Analyze(assets, sessions, repositoryLabel, assetAuditOptions);
+            report = report with { RuleAttribution = attribution };
+        }
+        return report;
     }
+
+    public Task<AnalysisReport> AnalyzePeriodWithPreviousBaselineAsync(
+        DateTimeOffset fromUtc,
+        DateTimeOffset toUtc,
+        CancellationToken cancellationToken = default) =>
+        AnalyzePeriodWithPreviousBaselineAsync(fromUtc, toUtc, assets: null, repositoryLabel: null, assetAuditOptions: null, cancellationToken);
 
     public async Task<AnalysisReport> AnalyzePeriodWithPreviousBaselineAsync(
         DateTimeOffset fromUtc,
         DateTimeOffset toUtc,
+        IReadOnlyList<Advice.CopilotAssetFile>? assets,
+        string? repositoryLabel = null,
+        AssetAuditOptions? assetAuditOptions = null,
         CancellationToken cancellationToken = default)
     {
-        var current = await AnalyzePeriodAsync(fromUtc, toUtc, cancellationToken);
+        var current = await AnalyzePeriodAsync(fromUtc, toUtc, assets, repositoryLabel, assetAuditOptions, cancellationToken);
         var duration = toUtc - fromUtc;
         var baselineFrom = fromUtc - duration;
         var baselineTo = fromUtc;

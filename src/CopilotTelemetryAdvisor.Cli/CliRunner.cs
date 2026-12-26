@@ -280,6 +280,11 @@ public static class CliRunner
 
         await stdout.WriteLineAsync("=== Analysis Summary ===");
         await stdout.WriteLineAsync($"Period (UTC)             : {report.FromUtc} -> {report.ToUtc}");
+        if (ToolClassifier.HasConfiguredRepositoryAllowlist(options.Analysis.AllowedRepositories))
+        {
+            var allowlistDisplay = string.Join(", ", options.Analysis.AllowedRepositories.Where(r => !string.IsNullOrWhiteSpace(r)));
+            await stdout.WriteLineAsync($"Allowed Repositories     : {allowlistDisplay}");
+        }
         await stdout.WriteLineAsync($"Sessions Analyzed        : {report.Overall.TotalSessions}");
         await stdout.WriteLineAsync($"Chat Turns (op='chat')   : {report.Overall.TotalChatTurns}");
         await stdout.WriteLineAsync(string.Create(inv, $"Total Input Tokens       : {report.Overall.TotalInputTokens:N0}"));
@@ -436,6 +441,7 @@ public static class CliRunner
                 report,
                 explicitDbPath,
                 fallbackDbPath,
+                options.Analysis.AllowedRepositories,
                 cancellationToken);
         }
 
@@ -565,6 +571,7 @@ public static class CliRunner
         AnalysisReport report,
         string? explicitDbPath,
         string? fallbackDbPath,
+        IReadOnlyList<string>? allowedRepositories,
         CancellationToken cancellationToken)
     {
         var candidateDb = explicitDbPath ?? fallbackDbPath;
@@ -581,7 +588,12 @@ public static class CliRunner
         {
             var readRepo = new TelemetryReadRepository(candidateDb);
             var (_, _, sessions) = await readRepo.GetSessionsForRuleAttributionAsync(
-                new TelemetryQueryFilter { FromUtc = fromUtc, ToUtc = toUtc },
+                new TelemetryQueryFilter
+                {
+                    FromUtc = fromUtc,
+                    ToUtc = toUtc,
+                    AllowedRepositories = allowedRepositories
+                },
                 cancellationToken);
             return sessions.Count > 0 ? sessions : null;
         }
@@ -924,7 +936,12 @@ public static class CliRunner
             {
                 var readRepo = new TelemetryReadRepository(dbPath);
                 var (_, _, sessions) = await readRepo.GetSessionsForRuleAttributionAsync(
-                    new TelemetryQueryFilter { FromUtc = fromUtc, ToUtc = toUtc },
+                    new TelemetryQueryFilter
+                    {
+                        FromUtc = fromUtc,
+                        ToUtc = toUtc,
+                        AllowedRepositories = options.Analysis.AllowedRepositories
+                    },
                     cancellationToken);
                 var repoLabel = Path.GetFileName(Path.TrimEndingDirectorySeparator(Path.GetFullPath(repoDir)));
                 var ra = RuleAttributionAnalyzer.Analyze(assets, sessions, repoLabel, options.Advice.AssetAudit);

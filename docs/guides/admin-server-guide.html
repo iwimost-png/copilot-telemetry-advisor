@@ -1375,6 +1375,9 @@ New-NetFirewallRule `
 
       <h3>5-2. 個別サブコマンド実行（手動・検索・パージ確認用）</h3>
       <p>全文検索やドライランパージ、単発の集計確認を行いたい場合は、各サブコマンドを直接実行することもできます。</p>
+      <div class="callout info">
+        <strong>特定のワークスペース（リポジトリ）のみを分析対象に絞る場合：</strong> VS Code 側の OTel 設定は全ワークスペース共通のため、利用者 PC の手順を変えずに特定リポジトリだけを集計・HTML レポート・Web UI 表示したい場合は、サーバ側の <code>appsettings.Local.json</code>（<code>Analysis.AllowedRepositories</code>）または <code>.env</code>（<code>CTA_ALLOWED_REPOSITORIES</code>）に対象リポジトリを指定してください（例: <code>my-org/target-repo</code>、<code>https://github.com/my-org/*</code>）。未指定時は全ワークスペースが対象になります。
+      </div>
 
       <div class="code-wrap">
         <div class="code-bar"><span>PowerShell — Phase 2 個別サブコマンド一覧</span><button class="copy-btn" onclick="copyCode(this)">コピー</button></div>
@@ -1450,6 +1453,8 @@ CTA_RAW_DIR=C:\ProgramData\copilot-telemetry-advisor\raw
 CTA_DB_PATH=C:\ProgramData\copilot-telemetry-advisor\telemetry.db
 CTA_OUTPUT_DIR=.\output
 CTA_RETENTION_DAYS=90
+# 特定リポジトリのみ分析対象にする場合（任意・未指定時は全ワークスペース対象）
+# CTA_ALLOWED_REPOSITORIES=my-org/target-repo,my-org/another-repo
 
 # --- パターン 1: OpenAI 互換 API（OpenAI / LiteLLM / Ollama 等）---
 CTA_LLM_PROVIDER=OpenAICompatible

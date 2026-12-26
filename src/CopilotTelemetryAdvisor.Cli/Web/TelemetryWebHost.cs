@@ -210,7 +210,7 @@ internal static class TelemetryWebHost
         // Read-only API endpoints
         app.MapGet("/api/meta", async (CancellationToken ct) =>
         {
-            var meta = await readRepo.GetMetadataAsync(ct);
+            var meta = await readRepo.GetMetadataAsync(ct, options.AnalysisOptions.AllowedRepositories);
             bool hasRuleRepo = !string.IsNullOrWhiteSpace(options.RepoDir) && Directory.Exists(options.RepoDir);
             string? repoLabel = hasRuleRepo
                 ? Path.GetFileName(Path.TrimEndingDirectorySeparator(Path.GetFullPath(options.RepoDir!)))
@@ -280,7 +280,8 @@ internal static class TelemetryWebHost
             {
                 var repoLabel = Path.GetFileName(Path.TrimEndingDirectorySeparator(Path.GetFullPath(options.RepoDir)));
                 var assets = await assetScanner.ScanAsync(options.RepoDir, ct);
-                var (resolvedFrom, resolvedTo, sessions) = await readRepo.GetSessionsForRuleAttributionAsync(filter, ct);
+                var effectiveFilter = filter with { AllowedRepositories = options.AnalysisOptions.AllowedRepositories };
+                var (resolvedFrom, resolvedTo, sessions) = await readRepo.GetSessionsForRuleAttributionAsync(effectiveFilter, ct);
                 attribution = RuleAttributionAnalyzer.Analyze(assets, sessions, repoLabel, options.AdviceOptions.AssetAudit);
                 source = "live-repo";
                 sourceDetail = repoLabel;
@@ -346,7 +347,13 @@ internal static class TelemetryWebHost
             var sessionId = req.Query["sessionId"].FirstOrDefault();
             int limit = ParseLimit(req.Query["limit"].FirstOrDefault(), defaultLimit: 50, maxLimit: 200);
 
-            var traces = await readRepo.GetTracesAsync(sessionId, fromUtc, toUtc, limit, ct);
+            var traces = await readRepo.GetTracesAsync(
+                sessionId,
+                fromUtc,
+                toUtc,
+                limit,
+                ct,
+                options.AnalysisOptions.AllowedRepositories);
             return Results.Json(traces, ApiJsonOptions);
         });
 

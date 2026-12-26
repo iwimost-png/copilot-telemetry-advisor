@@ -200,7 +200,7 @@ Phase 3 の LLM API を呼び出さずに、**1 回のビルド → `ingest` →
 
 ### サブコマンド一覧
 
-リポジトリ直下から `dotnet run --project src/CopilotTelemetryAdvisor.Cli -- <command>` で実行できます。設定の既定値は [appsettings.json](src/CopilotTelemetryAdvisor.Cli/appsettings.json) にあり、`appsettings.Local.json` / `.env` / 環境変数（`CTA_RAW_DIR`, `CTA_DB_PATH`, `CTA_OUTPUT_DIR`, `CTA_RETENTION_DAYS`, `CTA_ADVICE_MODE`）/ CLI オプションで上書き可能です。
+リポジトリ直下から `dotnet run --project src/CopilotTelemetryAdvisor.Cli -- <command>` で実行できます。設定の既定値は [appsettings.json](src/CopilotTelemetryAdvisor.Cli/appsettings.json) にあり、`appsettings.Local.json` / `.env` / 環境変数（`CTA_RAW_DIR`, `CTA_DB_PATH`, `CTA_OUTPUT_DIR`, `CTA_RETENTION_DAYS`, `CTA_ALLOWED_REPOSITORIES`, `CTA_ADVICE_MODE`）/ CLI オプションで上書き可能です。
 
 #### 1. `ingest`（JSONL の冪等差分取り込み）
 OTel Collector が出力した JSONL ファイル群（ローテーション済みファイルおよび `.jsonl.gz` 圧縮アーカイブ含む）を SQLite（WAL モード＋FTS5）へ取り込みます。`trace_id` + `span_id` の一意制約およびファイル先頭ハッシュ＋バイトオフセット管理により、何度実行しても重複しません。取り込み時に C# 側でも多層防御の機密マスキング（`Ingest.EnableDefenseInDepthRedaction`）を適用します。
@@ -235,6 +235,10 @@ dotnet run --project src/CopilotTelemetryAdvisor.Cli -- analyze `
 出力ファイル：
 - `output/analysis-<from>_to_<to>.json`（Phase 3 AI 改善提案への入力となる構造化 JSON：横断集計・ベースライン比較・行別効き目照合結果含む）
 - `output/summary-<from>_to_<to>.md`（全体 KPI・前回比・モデル別／クライアント別集計・再発ツールエラークラスタ・指示書行別効き目サマリー・抽出セッション一覧）
+
+> **特定ワークスペース（リポジトリ）のみを分析対象に絞りたい場合**  
+> VS Code 側の `github.copilot.chat.otel.*` 設定はアプリケーション共通（ワークスペース別設定不可）のため、利用者側の手順を変えずに対象リポジトリだけ集計・レポート・Web UI 表示したい場合は、[appsettings.json](src/CopilotTelemetryAdvisor.Cli/appsettings.json)（または `appsettings.Local.json`）の `Analysis.AllowedRepositories`、または `.env` / 環境変数 `CTA_ALLOWED_REPOSITORIES`（カンマ／セミコロン区切り）に許可リポジトリを指定します（空配列 `[]` のままなら全リポジトリ対象）。  
+> 指定形式は HTTPS/SSH URL（例: `https://github.com/my-org/target-repo`）、`org/repo`、リポジトリ名、ワイルドカード（例: `my-org/*`）に対応し、Copilot OTel の `github.copilot.git.repository` / `copilot_chat.repo.remote_url` 等でセッション単位に照合します。
 
 #### 3. `stats`（SQLite DB の稼働統計・容量確認）
 DB / WAL ファイルサイズ、ジャーナルモード、追跡済みファイル数、総セッション／スパン／エラー数、収集期間、全体トークン・加重キャッシュ率、クライアント・上位モデル内訳を確認できます（`--json` で機械可読 JSON 出力にも対応）。

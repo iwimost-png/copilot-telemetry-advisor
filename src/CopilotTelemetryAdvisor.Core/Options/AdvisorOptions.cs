@@ -31,6 +31,14 @@ public sealed class AnalysisOptions
     public int MaxSelectedSessions { get; set; } = 20;
     public int MaxTurnExcerptsPerSession { get; set; } = 6;
     public int TurnExcerptMaxChars { get; set; } = 600;
+
+    /// <summary>
+    /// Optional allowlist of Git repositories / workspaces to include in analysis, reports, and Web UI.
+    /// Empty list includes all repositories. Supports full URLs, SSH URLs, "host/owner/repo",
+    /// "owner/repo", repository names, and wildcard patterns (e.g. "github.com/my-org/*").
+    /// </summary>
+    public List<string> AllowedRepositories { get; set; } = [];
+
     public AnalysisThresholds Thresholds { get; set; } = new();
 
     /// <summary>

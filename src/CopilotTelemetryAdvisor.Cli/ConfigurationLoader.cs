@@ -32,6 +32,12 @@ public static class ConfigurationLoader
             options.Advice.ExcludedDirectories = [];
         }
 
+        var allowedReposSection = config.GetSection("Analysis:AllowedRepositories");
+        if (allowedReposSection.Exists())
+        {
+            options.Analysis.AllowedRepositories = [];
+        }
+
         config.Bind(options);
 
         // Apply flat CTA_* overrides (env takes precedence over .env file)
@@ -62,6 +68,15 @@ public static class ConfigurationLoader
         var retentionRaw = GetEnvOrFile("CTA_RETENTION_DAYS", envVarsFromFile);
         if (int.TryParse(retentionRaw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var retentionDays) && retentionDays > 0)
             options.Storage.RetentionDays = retentionDays;
+
+        var allowedReposRaw = GetEnvOrFile("CTA_ALLOWED_REPOSITORIES", envVarsFromFile);
+        if (!string.IsNullOrWhiteSpace(allowedReposRaw))
+        {
+            options.Analysis.AllowedRepositories = allowedReposRaw
+                .Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Where(s => !string.IsNullOrWhiteSpace(s))
+                .ToList();
+        }
 
         // Phase 3: LLM Advisor env / .env overrides
         var llmProvider = GetEnvOrFile("CTA_LLM_PROVIDER", envVarsFromFile);

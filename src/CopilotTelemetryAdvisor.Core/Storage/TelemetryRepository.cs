@@ -26,7 +26,8 @@ public sealed record SessionAnalysisData(
     string StartedAtUtc,
     string EndedAtUtc,
     IReadOnlyList<ChatSpanRecord> ChatSpans,
-    IReadOnlyList<ToolCallRecord> ToolCalls);
+    IReadOnlyList<ToolCallRecord> ToolCalls,
+    string? Repository = null);
 
 public sealed record ChatSpanRecord(
     long RowId,
@@ -424,6 +425,33 @@ public sealed class TelemetryRepository
         if (sessionMeta.Count == 0)
             return [];
 
+        var repoBySession = new Dictionary<string, string>(StringComparer.Ordinal);
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = """
+                SELECT session_id, attributes_json
+                FROM spans
+                WHERE start_time_utc >= $from
+                  AND start_time_utc < $to
+                  AND attributes_json IS NOT NULL
+                ORDER BY start_time_unix_nano ASC, id ASC;
+                """;
+            cmd.Parameters.AddWithValue("$from", fromStr);
+            cmd.Parameters.AddWithValue("$to", toStr);
+
+            await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                var sid = reader.GetString(0);
+                if (!sessionMeta.ContainsKey(sid) || repoBySession.ContainsKey(sid))
+                    continue;
+
+                var repo = ToolClassifier.ExtractRepository(reader.GetString(1));
+                if (!string.IsNullOrEmpty(repo))
+                    repoBySession[sid] = repo;
+            }
+        }
+
         var chatBySession = new Dictionary<string, List<ChatSpanRecord>>(StringComparer.Ordinal);
         using (var cmd = conn.CreateCommand())
         {
@@ -516,13 +544,15 @@ public sealed class TelemetryRepository
         {
             chatBySession.TryGetValue(sid, out var chats);
             toolsBySession.TryGetValue(sid, out var tools);
+            repoBySession.TryGetValue(sid, out var repo);
             result.Add(new SessionAnalysisData(
                 SessionId: sid,
                 SourceClient: meta.SourceClient,
                 StartedAtUtc: meta.StartedAtUtc,
                 EndedAtUtc: meta.EndedAtUtc,
                 ChatSpans: chats ?? [],
-                ToolCalls: tools ?? []));
+                ToolCalls: tools ?? [],
+                Repository: repo));
         }
 
         return result;

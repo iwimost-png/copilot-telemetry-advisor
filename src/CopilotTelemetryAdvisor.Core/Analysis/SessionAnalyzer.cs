@@ -42,6 +42,12 @@ public sealed class SessionAnalyzer
 
         await _repository.InitializeAsync(cancellationToken);
         var sessions = await _repository.GetSessionsForAnalysisAsync(fromUtc, toUtc, cancellationToken);
+        if (ToolClassifier.HasConfiguredRepositoryAllowlist(_options.AllowedRepositories))
+        {
+            sessions = sessions
+                .Where(s => ToolClassifier.MatchesAllowedRepositories(s.Repository, _options.AllowedRepositories))
+                .ToList();
+        }
         var report = AnalyzeSessions(sessions, fromUtc, toUtc);
         if (assets is { Count: > 0 })
         {
@@ -82,6 +88,13 @@ public sealed class SessionAnalyzer
         DateTimeOffset fromUtc,
         DateTimeOffset toUtc)
     {
+        if (ToolClassifier.HasConfiguredRepositoryAllowlist(_options.AllowedRepositories))
+        {
+            sessions = sessions
+                .Where(s => ToolClassifier.MatchesAllowedRepositories(s.Repository, _options.AllowedRepositories))
+                .ToList();
+        }
+
         int totalChatTurns = 0;
         int totalToolCalls = 0;
         int totalToolErrors = 0;

@@ -7,6 +7,7 @@ public sealed record TelemetryQueryFilter
     public string? Model { get; init; }
     public string? Client { get; init; }
     public string? Repository { get; init; }
+    public IReadOnlyList<string>? AllowedRepositories { get; init; }
 }
 
 public sealed record DailyTokenMetrics

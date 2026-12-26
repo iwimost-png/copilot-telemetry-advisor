@@ -53,7 +53,9 @@ public sealed class TelemetryReadRepository
         return conn;
     }
 
-    public async Task<WebMetadataResponse> GetMetadataAsync(CancellationToken cancellationToken = default)
+    public async Task<WebMetadataResponse> GetMetadataAsync(
+        CancellationToken cancellationToken = default,
+        IReadOnlyList<string>? allowedRepositories = null)
     {
         await using var conn = await OpenReadOnlyConnectionAsync(cancellationToken);
 
@@ -167,8 +169,11 @@ public sealed class TelemetryReadRepository
             while (await reader.ReadAsync(cancellationToken))
             {
                 var repo = ToolClassifier.ExtractRepository(reader.GetString(0));
-                if (!string.IsNullOrEmpty(repo))
+                if (!string.IsNullOrEmpty(repo) &&
+                    ToolClassifier.MatchesAllowedRepositories(repo, allowedRepositories))
+                {
                     repoSet.Add(repo);
+                }
             }
         }
 
@@ -268,7 +273,8 @@ public sealed class TelemetryReadRepository
         CancellationToken cancellationToken = default)
     {
         var options = analysisOptions ?? new AnalysisOptions();
-        var loaded = await LoadFilteredSessionsAsync(filter, cancellationToken);
+        var effectiveFilter = ApplyAllowedRepositories(filter, options);
+        var loaded = await LoadFilteredSessionsAsync(effectiveFilter, cancellationToken);
         var (fromStr, toStr) = ResolveDisplayBounds(filter, loaded);
 
         int totalChatTurns = 0;
@@ -531,7 +537,8 @@ public sealed class TelemetryReadRepository
         CancellationToken cancellationToken = default)
     {
         var options = analysisOptions ?? new AnalysisOptions();
-        var loaded = await LoadFilteredSessionsAsync(filter, cancellationToken);
+        var effectiveFilter = ApplyAllowedRepositories(filter, options);
+        var loaded = await LoadFilteredSessionsAsync(effectiveFilter, cancellationToken);
         var (fromStr, toStr) = ResolveDisplayBounds(filter, loaded);
 
         var evaluator = new SessionAnalyzer(options);
@@ -631,7 +638,8 @@ public sealed class TelemetryReadRepository
         DateTimeOffset? fromUtc = null,
         DateTimeOffset? toUtc = null,
         int limit = 50,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IReadOnlyList<string>? allowedRepositories = null)
     {
         limit = Math.Clamp(limit, 1, 200);
         await using var conn = await OpenReadOnlyConnectionAsync(cancellationToken);
@@ -675,12 +683,20 @@ public sealed class TelemetryReadRepository
             cmd.Parameters.AddWithValue("$to", TelemetryRepository.FormatUtc(toUtc.Value));
         }
 
+        bool hasAllowlist = ToolClassifier.HasConfiguredRepositoryAllowlist(allowedRepositories);
         sql.AppendLine()
            .AppendLine("GROUP BY sp.trace_id, sp.session_id")
-           .AppendLine("ORDER BY min_start_ns DESC")
-           .Append("LIMIT $limit;");
+           .AppendLine("ORDER BY min_start_ns DESC");
+        if (!hasAllowlist)
+        {
+            sql.Append("LIMIT $limit;");
+            cmd.Parameters.AddWithValue("$limit", limit);
+        }
+        else
+        {
+            sql.Append(';');
+        }
         cmd.CommandText = sql.ToString();
-        cmd.Parameters.AddWithValue("$limit", limit);
 
         var rawTraces = new List<(
             string TraceId, string SessionId, string SourceClient, string StartedAtUtc,
@@ -719,7 +735,7 @@ public sealed class TelemetryReadRepository
         var traceIds = rawTraces.Select(t => t.TraceId).ToList();
         var metaByTrace = await LoadTraceMetaLookupAsync(conn, traceIds, cancellationToken);
 
-        return rawTraces.Select(t =>
+        IEnumerable<TraceSummaryItem> traceItems = rawTraces.Select(t =>
         {
             metaByTrace.TryGetValue(t.TraceId, out var meta);
             return new TraceSummaryItem
@@ -741,7 +757,16 @@ public sealed class TelemetryReadRepository
                 TotalCacheReadInputTokens = t.CacheRead,
                 WeightedCacheHitRatePct = MetricsCalculator.ComputeWeightedCacheHitRatePct(t.CacheRead, t.InTok)
             };
-        }).ToList();
+        });
+
+        if (hasAllowlist)
+        {
+            traceItems = traceItems
+                .Where(item => ToolClassifier.MatchesAllowedRepositories(item.Repository, allowedRepositories))
+                .Take(limit);
+        }
+
+        return traceItems.ToList();
     }
 
     public async Task<TraceDetailResponse?> GetTraceDetailAsync(
@@ -1282,6 +1307,8 @@ public sealed class TelemetryReadRepository
         foreach (var (sid, meta) in sessionMeta)
         {
             repoBySession.TryGetValue(sid, out var repo);
+            if (!ToolClassifier.MatchesAllowedRepositories(repo, filter.AllowedRepositories))
+                continue;
             if (repoFilter is not null && !string.Equals(repo, repoFilter, StringComparison.OrdinalIgnoreCase))
                 continue;
 
@@ -1534,7 +1561,21 @@ public sealed class TelemetryReadRepository
             StartedAtUtc: StartedAtUtc,
             EndedAtUtc: EndedAtUtc,
             ChatSpans: ChatSpans.Select(c => c.Record).ToList(),
-            ToolCalls: ToolCalls.Select(t => t.Record).ToList());
+            ToolCalls: ToolCalls.Select(t => t.Record).ToList(),
+            Repository: Repository);
+    }
+
+    private static TelemetryQueryFilter ApplyAllowedRepositories(
+        TelemetryQueryFilter filter,
+        AnalysisOptions options)
+    {
+        if (ToolClassifier.HasConfiguredRepositoryAllowlist(filter.AllowedRepositories) ||
+            !ToolClassifier.HasConfiguredRepositoryAllowlist(options.AllowedRepositories))
+        {
+            return filter;
+        }
+
+        return filter with { AllowedRepositories = options.AllowedRepositories };
     }
 
     private sealed record RawSpanRow(
